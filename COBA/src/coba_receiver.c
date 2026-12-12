@@ -7,6 +7,7 @@ static coba_emitter_id_t s_current_stage = COBA_EMITTER_1;
 void coba_receiver_init(void) {
     gpio_init_type gpio_init_struct;
     adc_base_config_type adc_base_struct;
+    adc_common_config_type adc_common_struct;
     dma_init_type dma_init_struct;
 
     memset(&s_acq_context, 0, sizeof(s_acq_context));
@@ -19,8 +20,10 @@ void coba_receiver_init(void) {
     crm_periph_clock_enable(CRM_DMA1_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_DMA2_PERIPH_CLOCK, TRUE);
 
-    /* Делитель тактовой частоты АЦП (например, HCLK / 6) */
-    crm_adc_clock_div_set(CRM_ADC_DIV_6);
+    /* Делитель тактовой частоты АЦП (HCLK / 6) через общую конфигурацию ADC в v2.1.0 */
+    adc_common_default_para_init(&adc_common_struct);
+    adc_common_struct.div = ADC_HCLK_DIV_6;
+    adc_common_config(&adc_common_struct);
 
     /* Конфигурация аналоговых входов */
     gpio_default_para_init(&gpio_init_struct);
@@ -45,7 +48,7 @@ void coba_receiver_init(void) {
 
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_0, 1, ADC_SAMPLETIME_6_5);
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_10, 2, ADC_SAMPLETIME_6_5);
-    adc_ordinary_conversion_trigger_set(ADC1, ADC_ORDINARY_TRIG_SOFTWARE, TRUE);
+    adc_ordinary_conversion_trigger_set(ADC1, ADC_ORDINARY_TRIG_TMR1CH1, ADC_ORDINARY_TRIG_EDGE_NONE);
     adc_dma_mode_enable(ADC1, TRUE);
 
     /* Конфигурация параметров преобразования ADC2 */
@@ -58,7 +61,7 @@ void coba_receiver_init(void) {
 
     adc_ordinary_channel_set(ADC2, ADC_CHANNEL_12, 1, ADC_SAMPLETIME_6_5);
     adc_ordinary_channel_set(ADC2, ADC_CHANNEL_13, 2, ADC_SAMPLETIME_6_5);
-    adc_ordinary_conversion_trigger_set(ADC2, ADC_ORDINARY_TRIG_SOFTWARE, TRUE);
+    adc_ordinary_conversion_trigger_set(ADC2, ADC_ORDINARY_TRIG_TMR1CH1, ADC_ORDINARY_TRIG_EDGE_NONE);
     adc_dma_mode_enable(ADC2, TRUE);
 
     /* Калибровка АЦП */
@@ -95,11 +98,11 @@ void coba_receiver_init(void) {
     dma_init_struct.memory_base_addr      = (uint32_t)s_acq_context.t1_data.adc2_raw;
     dma_init(DMA2_CHANNEL1, &dma_init_struct);
 
-    /* DMAMUX маппинг */
+    /* DMAMUX маппинг в v2.1.0 */
     dmamux_enable(DMA1, TRUE);
     dmamux_enable(DMA2, TRUE);
-    dmamux_init(DMA1_MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC1);
-    dmamux_init(DMA2_MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC2);
+    dmamux_init(DMA1MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC1);
+    dmamux_init(DMA2MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC2);
 }
 
 void coba_receiver_arm(coba_emitter_id_t emitter_stage) {

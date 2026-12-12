@@ -6,7 +6,7 @@
  *          сигналов ToF, трилатерацию положения излучателей T1/T2,
  *          проверку калиброванной базы и фильтрацию положения датчика.
  * Target MCU: Artery AT32F437ZMT7 (ARM Cortex-M4F, 288 MHz)
- * Library:    AT32F435_437_Firmware_Library_EN_V2.1.4
+ * Library:    AT32F435_437_Firmware_Library_EN_V2.1.0 (2022-08-16)
  */
 
 #include "at32f435_437.h"
