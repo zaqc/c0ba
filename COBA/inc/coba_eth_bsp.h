@@ -28,7 +28,10 @@ extern "C" {
 #define PHY_REG_ID2                       0x03U  /* PHY Identifier 2 */
 
 #define PHY_BMCR_RESET                    0x8000U /* Программный сброс PHY */
+#define PHY_BMCR_SPEED_100M               0x2000U /* Скорость 100 Мбит/с */
 #define PHY_BMCR_AUTO_NEG_EN              0x1000U /* Разрешение автосогласования */
+#define PHY_BMCR_RESTART_AUTO_NEG         0x0200U /* Перезапуск автосогласования */
+#define PHY_BMCR_FULL_DUPLEX              0x0100U /* Полный дуплекс */
 #define PHY_BMSR_LINK_STATUS              0x0004U /* Флаг наличия линка (Link Up) */
 
 /**

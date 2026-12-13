@@ -93,7 +93,7 @@ void coba_eth_bsp_gpio_init(void) {
     /* PB11 -> TX_EN, PB12 -> TXD0, PB13 -> TXD1 */
     gpio_pin_mux_config(GPIOB, GPIO_PINS_SOURCE11, GPIO_MUX_11);
     gpio_pin_mux_config(GPIOB, GPIO_PINS_SOURCE12, GPIO_MUX_11);
-    gpio_pin_mux_config(GPIOG, GPIO_PINS_SOURCE13, GPIO_MUX_11);
+    gpio_pin_mux_config(GPIOB, GPIO_PINS_SOURCE13, GPIO_MUX_11);
     gpio_init_struct.gpio_pins = GPIO_PINS_11 | GPIO_PINS_12 | GPIO_PINS_13;
     gpio_init(GPIOB, &gpio_init_struct);
 #endif
