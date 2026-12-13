@@ -12,6 +12,8 @@ static uint32_t s_rx_desc_index = 0;
 static volatile bool s_net_link_up = false;
 static volatile bool s_need_link_check = false;
 
+static uint16_t s_ip_ident = 0x1000;
+
 /* Сетевые адреса */
 static const uint8_t s_local_mac[6]   = COBA_NET_MAC_ADDR;
 static uint8_t       s_target_mac[6]  = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}; /* Broadcast по умолчанию */
@@ -43,7 +45,7 @@ static uint16_t coba_net_calc_checksum(const uint8_t *data, uint32_t length) {
 static void coba_net_dma_init(void) {
     /* Кольцевой список дескрипторов передачи TX */
     for (uint32_t i = 0; i < COBA_NET_TX_DESC_CNT; i++) {
-        s_dma_tx_desc_tab[i].status = 0;
+        s_dma_tx_desc_tab[i].status = EMAC_DMATXDESC_TCH;
         s_dma_tx_desc_tab[i].controlsize = 0;
         s_dma_tx_desc_tab[i].buf1addr = (uint32_t)&s_eth_tx_buff[i][0];
         if (i < (COBA_NET_TX_DESC_CNT - 1)) {
@@ -214,11 +216,7 @@ static void coba_net_handle_icmp(const uint8_t *frame, uint16_t frame_len) {
 }
 
 void coba_net_init(void) {
-    /*
-     * 1. Настройка GPIO RMII, включение режима SCFG RMII, вывод 25 МГц (PA8),
-     *    снятие Power Down (PG15) и аппаратный сброс PHY (PE15).
-     *    Выполняется СТРОГО ДО включения тактирования контроллера EMAC.
-     */
+    /* 1. Настройка GPIO RMII, режима SCFG RMII, 25 МГц (PA8), сброс PHY (PE15) и вывод из сна (PG15) */
     coba_eth_bsp_gpio_init();
 
     /* 2. Тактирование блока EMAC и контроллера DMA */
@@ -226,20 +224,16 @@ void coba_net_init(void) {
     crm_periph_clock_enable(CRM_EMACTX_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_EMACRX_PERIPH_CLOCK, TRUE);
 
-    /* 3. Программный сброс AHB-шины контроллера EMAC */
+    /* 3. Программный сброс контроллера EMAC (emac_reset сам ожидает сброса DMA) */
     emac_reset();
 
-    /* 4. Программный сброс EMAC DMA (по эталону at32_emac.c) */
-    emac_dma_software_reset_set();
-    while (emac_dma_software_reset_get() == SET);
-
-    /* 5. Настройка делителя частоты тактирования SMI (MDC Clock) */
+    /* 4. Настройка делителя частоты тактирования SMI (MDC Clock) */
     emac_clock_range_set();
 
-    /* 6. Программный сброс чипа PHY */
+    /* 5. Инициализация и автоопределение адреса чипа PHY */
     coba_eth_bsp_phy_init();
 
-    /* 7. Конфигурация параметров MAC и DMA контроллера */
+    /* 6. Конфигурация параметров MAC и DMA контроллера */
     emac_control_config_type emac_control_struct;
     emac_dma_config_type emac_dma_struct;
 
@@ -263,21 +257,11 @@ void coba_net_init(void) {
 
     emac_local_address_set((uint8_t *)s_local_mac);
 
-    /* 8. Инициализация кольцевых дескрипторов DMA */
+    /* 7. Инициализация кольцевых дескрипторов DMA */
     coba_net_dma_init();
 
     /* Первоначальная проверка наличия линка */
     s_net_link_up = coba_eth_bsp_phy_is_linked();
-
-    /* Если линк уже поднят, согласуем скорость и дуплекс */
-    if (s_net_link_up) {
-        bool is_fd = true;
-        bool is_100 = true;
-        if (coba_eth_bsp_phy_get_speed_duplex(&is_fd, &is_100)) {
-            emac_duplex_mode_set(is_fd ? EMAC_FULL_DUPLEX : EMAC_HALF_DUPLEX);
-            emac_fast_speed_set(is_100 ? EMAC_SPEED_100MBPS : EMAC_SPEED_10MBPS);
-        }
-    }
 
     /* Включение EMAC передачи и приема на уровне MAC */
     emac_trasmitter_enable(TRUE);
@@ -294,6 +278,15 @@ void coba_net_set_udp_callback(coba_net_udp_rx_callback_t callback) {
 void coba_net_send_raw(const uint8_t *data, uint16_t len) {
     emac_dma_desc_type *dma_desc = &s_dma_tx_desc_tab[s_tx_desc_index];
 
+    /* Ожидание освобождения дескриптора с перезарядкой DMA */
+    uint32_t wait_timeout = 50000;
+    while ((dma_desc->status & EMAC_DMATXDESC_OWN) && (--wait_timeout > 0)) {
+        EMAC_DMA->tpd = 0U;
+        if (EMAC_DMA->sts & (1U << 2)) {
+            EMAC_DMA->sts = (1U << 2); /* Сброс TU */
+        }
+    }
+
     if (dma_desc->status & EMAC_DMATXDESC_OWN) {
         return;
     }
@@ -307,71 +300,223 @@ void coba_net_send_raw(const uint8_t *data, uint16_t len) {
     }
 
     dma_desc->controlsize = (len & EMAC_DMATXDESC_TBS1);
-    dma_desc->status |= (EMAC_DMATXDESC_FS | EMAC_DMATXDESC_LS | EMAC_DMATXDESC_OWN);
+
+    /* Восстановление обязательных битов связного кольца TCH и TER */
+    uint32_t desc_status = EMAC_DMATXDESC_FS | EMAC_DMATXDESC_LS | EMAC_DMATXDESC_TCH;
+    if (s_tx_desc_index == (COBA_NET_TX_DESC_CNT - 1U)) {
+        desc_status |= EMAC_DMATXDESC_TER;
+    }
+    dma_desc->status = desc_status | EMAC_DMATXDESC_OWN;
 
     EMAC_DMA->tpd = 0U;
-    s_tx_desc_index = (s_tx_desc_index + 1) % COBA_NET_TX_DESC_CNT;
+    s_tx_desc_index = (s_tx_desc_index + 1U) % COBA_NET_TX_DESC_CNT;
 }
 
-void coba_net_send_udp(const uint8_t *payload, uint16_t payload_len) {
-    emac_dma_desc_type *dma_desc = &s_dma_tx_desc_tab[s_tx_desc_index];
+bool coba_net_send_udp(const uint8_t *payload, uint16_t payload_len) {
+    /* Максимальный размер полезной нагрузки IP в одном кадре MTU (1500 - 20) */
+    const uint16_t max_ip_payload = 1480U;
+    uint16_t total_udp_len = 8U + payload_len;
+    uint16_t cur_ip_id = s_ip_ident++;
 
-    if (dma_desc->status & EMAC_DMATXDESC_OWN) {
-        return;
+    /* ========================================================================
+     * ВАРИАНТ 1: Нефрагментированный пакет (телеметрия, настройки)
+     * ======================================================================== */
+    if (total_udp_len <= max_ip_payload) {
+        emac_dma_desc_type *dma_desc = &s_dma_tx_desc_tab[s_tx_desc_index];
+
+        uint32_t wait_timeout = 100000;
+        while ((dma_desc->status & EMAC_DMATXDESC_OWN) && (--wait_timeout > 0)) {
+            EMAC_DMA->tpd = 0U;
+            if (EMAC_DMA->sts & (1U << 2)) {
+                EMAC_DMA->sts = (1U << 2);
+            }
+        }
+        if (dma_desc->status & EMAC_DMATXDESC_OWN) {
+            return false;
+        }
+
+        uint8_t *frame = (uint8_t *)dma_desc->buf1addr;
+        uint32_t idx = 0;
+
+        /* Ethernet Header */
+        memcpy(&frame[0], s_target_mac, 6);
+        memcpy(&frame[6], s_local_mac, 6);
+        frame[12] = 0x08; frame[13] = 0x00;
+        idx = 14;
+
+        /* IPv4 Header (20 байт) */
+        uint16_t total_ip_len = 20U + total_udp_len;
+        frame[idx++] = 0x45;
+        frame[idx++] = 0x00;
+        frame[idx++] = (uint8_t)(total_ip_len >> 8);
+        frame[idx++] = (uint8_t)(total_ip_len & 0xFF);
+        frame[idx++] = (uint8_t)(cur_ip_id >> 8);
+        frame[idx++] = (uint8_t)(cur_ip_id & 0xFF);
+        frame[idx++] = 0x00; /* Flags: DF=0, MF=0 */
+        frame[idx++] = 0x00; /* Fragment Offset: 0 */
+        frame[idx++] = 64;   /* TTL */
+        frame[idx++] = 17;   /* Protocol: UDP */
+        uint32_t ip_chk_pos = idx;
+        frame[idx++] = 0x00; frame[idx++] = 0x00;
+        memcpy(&frame[idx], s_local_ip, 4);  idx += 4;
+        memcpy(&frame[idx], s_target_ip, 4); idx += 4;
+
+        uint16_t ip_checksum = coba_net_calc_checksum(&frame[14], 20);
+        frame[ip_chk_pos]     = (uint8_t)(ip_checksum >> 8);
+        frame[ip_chk_pos + 1] = (uint8_t)(ip_checksum & 0xFF);
+
+        /* UDP Header (8 байт) */
+        frame[idx++] = (uint8_t)(COBA_NET_LOCAL_PORT >> 8);
+        frame[idx++] = (uint8_t)(COBA_NET_LOCAL_PORT & 0xFF);
+        frame[idx++] = (uint8_t)(s_target_port >> 8);
+        frame[idx++] = (uint8_t)(s_target_port & 0xFF);
+        frame[idx++] = (uint8_t)(total_udp_len >> 8);
+        frame[idx++] = (uint8_t)(total_udp_len & 0xFF);
+        frame[idx++] = 0x00; frame[idx++] = 0x00;
+
+        /* Payload */
+        memcpy(&frame[idx], payload, payload_len);
+        idx += payload_len;
+
+        if (idx < 60) {
+            memset(&frame[idx], 0, 60 - idx);
+            idx = 60;
+        }
+
+        dma_desc->controlsize = (idx & EMAC_DMATXDESC_TBS1);
+        uint32_t desc_status = EMAC_DMATXDESC_FS | EMAC_DMATXDESC_LS | EMAC_DMATXDESC_TCH;
+        if (s_tx_desc_index == (COBA_NET_TX_DESC_CNT - 1U)) {
+            desc_status |= EMAC_DMATXDESC_TER;
+        }
+        dma_desc->status = desc_status | EMAC_DMATXDESC_OWN;
+
+        EMAC_DMA->tpd = 0U;
+        s_tx_desc_index = (s_tx_desc_index + 1U) % COBA_NET_TX_DESC_CNT;
+        return true;
     }
 
-    uint8_t *frame = (uint8_t *)dma_desc->buf1addr;
-    uint32_t idx = 0;
+    /* ========================================================================
+     * ВАРИАНТ 2: Фрагментированная датаграмма IPv4 (RFC 791) для сырых сигналов
+     * Делится на MTU-кадры по 1480 байт полезной нагрузки IP
+     * ======================================================================== */
+    uint16_t data_offset = 0;
+    uint16_t cumulative_ip_payload_sent = 0;
+    bool is_first_frag = true;
 
-    /* 1. Ethernet II Header (14 байт) */
-    memcpy(&frame[0], s_target_mac, 6);
-    memcpy(&frame[6], s_local_mac, 6);
-    frame[12] = 0x08; frame[13] = 0x00; // IPv4
-    idx = 14;
+    while (data_offset < payload_len) {
+        emac_dma_desc_type *dma_desc = &s_dma_tx_desc_tab[s_tx_desc_index];
 
-    /* 2. IPv4 Header (20 байт) */
-    uint16_t total_ip_len = 20U + 8U + payload_len;
-    frame[idx++] = 0x45;
-    frame[idx++] = 0x00;
-    frame[idx++] = (uint8_t)(total_ip_len >> 8);
-    frame[idx++] = (uint8_t)(total_ip_len & 0xFF);
-    frame[idx++] = 0x00; frame[idx++] = 0x01;
-    frame[idx++] = 0x00; frame[idx++] = 0x00;
-    frame[idx++] = 64;   // TTL
-    frame[idx++] = 17;   // UDP
-    uint32_t ip_chk_pos = idx;
-    frame[idx++] = 0x00; frame[idx++] = 0x00;
-    memcpy(&frame[idx], s_local_ip, 4);  idx += 4;
-    memcpy(&frame[idx], s_target_ip, 4); idx += 4;
+        /* Ожидание освобождения дескриптора с перезарядкой DMA */
+        uint32_t wait_timeout = 100000;
+        while ((dma_desc->status & EMAC_DMATXDESC_OWN) && (--wait_timeout > 0)) {
+            EMAC_DMA->tpd = 0U;
+            if (EMAC_DMA->sts & (1U << 2)) {
+                EMAC_DMA->sts = (1U << 2); /* Сброс флага Transmit Buffer Unavailable */
+            }
+        }
+        if (dma_desc->status & EMAC_DMATXDESC_OWN) {
+            return false;
+        }
 
-    uint16_t ip_checksum = coba_net_calc_checksum(&frame[14], 20);
-    frame[ip_chk_pos]     = (uint8_t)(ip_checksum >> 8);
-    frame[ip_chk_pos + 1] = (uint8_t)(ip_checksum & 0xFF);
+        uint8_t *frame = (uint8_t *)dma_desc->buf1addr;
+        uint32_t idx = 0;
 
-    /* 3. UDP Header (8 байт) */
-    uint16_t udp_len = 8U + payload_len;
-    frame[idx++] = (uint8_t)(COBA_NET_LOCAL_PORT >> 8);
-    frame[idx++] = (uint8_t)(COBA_NET_LOCAL_PORT & 0xFF);
-    frame[idx++] = (uint8_t)(s_target_port >> 8);
-    frame[idx++] = (uint8_t)(s_target_port & 0xFF);
-    frame[idx++] = (uint8_t)(udp_len >> 8);
-    frame[idx++] = (uint8_t)(udp_len & 0xFF);
-    frame[idx++] = 0x00; frame[idx++] = 0x00;
+        /* Ethernet Header */
+        memcpy(&frame[0], s_target_mac, 6);
+        memcpy(&frame[6], s_local_mac, 6);
+        frame[12] = 0x08; frame[13] = 0x00;
+        idx = 14;
 
-    /* 4. Payload */
-    memcpy(&frame[idx], payload, payload_len);
-    idx += payload_len;
+        uint16_t chunk_data_len;
+        uint16_t frag_ip_payload_len;
+        bool more_fragments;
 
-    if (idx < 60) {
-        memset(&frame[idx], 0, 60 - idx);
-        idx = 60;
+        if (is_first_frag) {
+            /* Первый фрагмент содержит 8 байт UDP-заголовка + до 1472 байт данных */
+            uint16_t max_first_data = max_ip_payload - 8U; /* 1472 байта */
+            chunk_data_len = (payload_len > max_first_data) ? max_first_data : payload_len;
+            frag_ip_payload_len = 8U + chunk_data_len;
+            more_fragments = (chunk_data_len < payload_len);
+        } else {
+            /* Последующие фрагменты содержат до 1480 байт данных БЕЗ UDP-заголовка */
+            uint16_t remaining = payload_len - data_offset;
+            chunk_data_len = (remaining > max_ip_payload) ? max_ip_payload : remaining;
+            frag_ip_payload_len = chunk_data_len;
+            more_fragments = (data_offset + chunk_data_len < payload_len);
+        }
+
+        /* IPv4 Header (20 байт) */
+        uint16_t total_ip_len = 20U + frag_ip_payload_len;
+        frame[idx++] = 0x45;
+        frame[idx++] = 0x00;
+        frame[idx++] = (uint8_t)(total_ip_len >> 8);
+        frame[idx++] = (uint8_t)(total_ip_len & 0xFF);
+        frame[idx++] = (uint8_t)(cur_ip_id >> 8);
+        frame[idx++] = (uint8_t)(cur_ip_id & 0xFF);
+
+        /* Flags и Fragment Offset (в единицах по 8 байт) */
+        uint16_t offset_units = cumulative_ip_payload_sent / 8U;
+        uint16_t flags_offset = offset_units & 0x1FFFU;
+        if (more_fragments) {
+            flags_offset |= (1U << 13); /* MF = 1 (More Fragments) */
+        }
+        frame[idx++] = (uint8_t)(flags_offset >> 8);
+        frame[idx++] = (uint8_t)(flags_offset & 0xFF);
+
+        frame[idx++] = 64; /* TTL */
+        frame[idx++] = 17; /* Protocol: UDP */
+        uint32_t ip_chk_pos = idx;
+        frame[idx++] = 0x00; frame[idx++] = 0x00;
+        memcpy(&frame[idx], s_local_ip, 4);  idx += 4;
+        memcpy(&frame[idx], s_target_ip, 4); idx += 4;
+
+        uint16_t ip_checksum = coba_net_calc_checksum(&frame[14], 20);
+        frame[ip_chk_pos]     = (uint8_t)(ip_checksum >> 8);
+        frame[ip_chk_pos + 1] = (uint8_t)(ip_checksum & 0xFF);
+
+        /* Если это первый фрагмент, добавляем заголовок UDP */
+        if (is_first_frag) {
+            frame[idx++] = (uint8_t)(COBA_NET_LOCAL_PORT >> 8);
+            frame[idx++] = (uint8_t)(COBA_NET_LOCAL_PORT & 0xFF);
+            frame[idx++] = (uint8_t)(s_target_port >> 8);
+            frame[idx++] = (uint8_t)(s_target_port & 0xFF);
+            frame[idx++] = (uint8_t)(total_udp_len >> 8);
+            frame[idx++] = (uint8_t)(total_udp_len & 0xFF);
+            frame[idx++] = 0x00; frame[idx++] = 0x00; /* UDP Checksum = 0 */
+            is_first_frag = false;
+        }
+
+        /* Копирование порции данных */
+        memcpy(&frame[idx], &payload[data_offset], chunk_data_len);
+        idx += chunk_data_len;
+
+        if (idx < 60) {
+            memset(&frame[idx], 0, 60 - idx);
+            idx = 60;
+        }
+
+        dma_desc->controlsize = (idx & EMAC_DMATXDESC_TBS1);
+        uint32_t desc_status = EMAC_DMATXDESC_FS | EMAC_DMATXDESC_LS | EMAC_DMATXDESC_TCH;
+        if (s_tx_desc_index == (COBA_NET_TX_DESC_CNT - 1U)) {
+            desc_status |= EMAC_DMATXDESC_TER;
+        }
+        dma_desc->status = desc_status | EMAC_DMATXDESC_OWN;
+
+        EMAC_DMA->tpd = 0U;
+        s_tx_desc_index = (s_tx_desc_index + 1U) % COBA_NET_TX_DESC_CNT;
+
+        data_offset += chunk_data_len;
+        cumulative_ip_payload_sent += frag_ip_payload_len;
     }
 
-    dma_desc->controlsize = (idx & EMAC_DMATXDESC_TBS1);
-    dma_desc->status |= (EMAC_DMATXDESC_FS | EMAC_DMATXDESC_LS | EMAC_DMATXDESC_OWN);
+    return true;
+}
 
+void coba_net_flush_tx(void) {
     EMAC_DMA->tpd = 0U;
-    s_tx_desc_index = (s_tx_desc_index + 1) % COBA_NET_TX_DESC_CNT;
+    if (EMAC_DMA->sts & (1U << 2)) {
+        EMAC_DMA->sts = (1U << 2);
+    }
 }
 
 void coba_net_poll(void) {

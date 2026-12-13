@@ -12,33 +12,34 @@ void coba_receiver_init(void) {
 
     memset(&s_acq_context, 0, sizeof(s_acq_context));
 
-    /* Включение тактирования портов и периферии */
+    /* Включение тактирования аналоговых портов, АЦП и DMA1 */
     crm_periph_clock_enable(CRM_GPIOA_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_GPIOC_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_ADC1_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_ADC2_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_DMA1_PERIPH_CLOCK, TRUE);
-    crm_periph_clock_enable(CRM_DMA2_PERIPH_CLOCK, TRUE);
 
-    /* Делитель тактовой частоты АЦП (HCLK / 6) через общую конфигурацию ADC в v2.1.0 */
+    /* Делитель тактовой частоты АЦП: HCLK (250 МГц) / 10 = 25.0 МГц */
     adc_common_default_para_init(&adc_common_struct);
-    adc_common_struct.div = ADC_HCLK_DIV_6;
+    adc_common_struct.div = ADC_HCLK_DIV_10;
     adc_common_config(&adc_common_struct);
 
-    /* Конфигурация аналоговых входов */
+    /* Конфигурация выводов в аналоговый режим */
     gpio_default_para_init(&gpio_init_struct);
     gpio_init_struct.gpio_mode = GPIO_MODE_ANALOG;
     gpio_init_struct.gpio_pull = GPIO_PULL_NONE;
 
-    /* PA0 (ADC1_IN0) */
+    /* PA0 (ADC1_IN0) - Приемник R0 */
     gpio_init_struct.gpio_pins = GPIO_PINS_0;
     gpio_init(GPIOA, &gpio_init_struct);
 
-    /* PC0 (ADC1_IN10), PC2 (ADC2_IN12), PC3 (ADC2_IN13) */
+    /* PC0 (ADC1_IN10) - R1, PC2 (ADC2_IN12) - R2, PC3 (ADC2_IN13) - R3 */
     gpio_init_struct.gpio_pins = GPIO_PINS_0 | GPIO_PINS_2 | GPIO_PINS_3;
     gpio_init(GPIOC, &gpio_init_struct);
 
-    /* Конфигурация параметров преобразования ADC1 */
+    /* ------------------------------------------------------------------------
+     * Конфигурация ADC1: каналы 0 (PA0) и 10 (PC0)
+     * ------------------------------------------------------------------------ */
     adc_base_default_para_init(&adc_base_struct);
     adc_base_struct.sequence_mode           = TRUE;
     adc_base_struct.repeat_mode             = TRUE;
@@ -49,9 +50,10 @@ void coba_receiver_init(void) {
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_0, 1, ADC_SAMPLETIME_6_5);
     adc_ordinary_channel_set(ADC1, ADC_CHANNEL_10, 2, ADC_SAMPLETIME_6_5);
     adc_ordinary_conversion_trigger_set(ADC1, ADC_ORDINARY_TRIG_TMR1CH1, ADC_ORDINARY_TRIG_EDGE_NONE);
-    adc_dma_mode_enable(ADC1, TRUE);
 
-    /* Конфигурация параметров преобразования ADC2 */
+    /* ------------------------------------------------------------------------
+     * Конфигурация ADC2: каналы 12 (PC2) и 13 (PC3)
+     * ------------------------------------------------------------------------ */
     adc_base_default_para_init(&adc_base_struct);
     adc_base_struct.sequence_mode           = TRUE;
     adc_base_struct.repeat_mode             = TRUE;
@@ -62,9 +64,14 @@ void coba_receiver_init(void) {
     adc_ordinary_channel_set(ADC2, ADC_CHANNEL_12, 1, ADC_SAMPLETIME_6_5);
     adc_ordinary_channel_set(ADC2, ADC_CHANNEL_13, 2, ADC_SAMPLETIME_6_5);
     adc_ordinary_conversion_trigger_set(ADC2, ADC_ORDINARY_TRIG_TMR1CH1, ADC_ORDINARY_TRIG_EDGE_NONE);
-    adc_dma_mode_enable(ADC2, TRUE);
 
-    /* Калибровка АЦП */
+    /* Разрешение DMA запросов от АЦП */
+    adc_dma_mode_enable(ADC1, TRUE);
+    adc_dma_request_repeat_enable(ADC1, TRUE);
+    adc_dma_mode_enable(ADC2, TRUE);
+    adc_dma_request_repeat_enable(ADC2, TRUE);
+
+    /* Включение и калибровка АЦП */
     adc_enable(ADC1, TRUE);
     adc_calibration_init(ADC1);
     while (adc_calibration_init_status_get(ADC1));
@@ -77,7 +84,9 @@ void coba_receiver_init(void) {
     adc_calibration_start(ADC2);
     while (adc_calibration_status_get(ADC2));
 
-    /* Настройка DMA1 Channel 1 для ADC1 */
+    /* ------------------------------------------------------------------------
+     * Конфигурация DMA1: Channel 1 для ADC1, Channel 2 для ADC2
+     * ------------------------------------------------------------------------ */
     dma_reset(DMA1_CHANNEL1);
     dma_default_para_init(&dma_init_struct);
     dma_init_struct.buffer_size           = COBA_ADC_DMA_BUFFER_SIZE;
@@ -92,17 +101,15 @@ void coba_receiver_init(void) {
     dma_init_struct.loop_mode_enable      = FALSE;
     dma_init(DMA1_CHANNEL1, &dma_init_struct);
 
-    /* Настройка DMA2 Channel 1 для ADC2 */
-    dma_reset(DMA2_CHANNEL1);
+    dma_reset(DMA1_CHANNEL2);
     dma_init_struct.peripheral_base_addr  = (uint32_t)&(ADC2->odt);
     dma_init_struct.memory_base_addr      = (uint32_t)s_acq_context.t1_data.adc2_raw;
-    dma_init(DMA2_CHANNEL1, &dma_init_struct);
+    dma_init(DMA1_CHANNEL2, &dma_init_struct);
 
-    /* DMAMUX маппинг в v2.1.0 */
+    /* DMAMUX маппинг на контроллере DMA1 */
     dmamux_enable(DMA1, TRUE);
-    dmamux_enable(DMA2, TRUE);
     dmamux_init(DMA1MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC1);
-    dmamux_init(DMA2MUX_CHANNEL1, DMAMUX_DMAREQ_ID_ADC2);
+    dmamux_init(DMA1MUX_CHANNEL2, DMAMUX_DMAREQ_ID_ADC2);
 }
 
 void coba_receiver_arm(coba_emitter_id_t emitter_stage) {
@@ -120,28 +127,62 @@ void coba_receiver_arm(coba_emitter_id_t emitter_stage) {
         s_acq_context.t2_ready = false;
     }
 
-    dma_channel_enable(DMA1_CHANNEL1, FALSE);
-    dma_channel_enable(DMA2_CHANNEL1, FALSE);
+    /* 1. Остановка преобразований АЦП программным триггером */
+    adc_ordinary_software_trigger_enable(ADC1, FALSE);
+    adc_ordinary_software_trigger_enable(ADC2, FALSE);
 
+    /* 2. Отключение каналов DMA перед перезарядкой */
+    dma_channel_enable(DMA1_CHANNEL1, FALSE);
+    dma_channel_enable(DMA1_CHANNEL2, FALSE);
+
+    /* 3. Очистка флагов DMA */
+    dma_flag_clear(DMA1_FDT1_FLAG);
+    dma_flag_clear(DMA1_HDT1_FLAG);
+    dma_flag_clear(DMA1_DTERR1_FLAG);
+    dma_flag_clear(DMA1_FDT2_FLAG);
+    dma_flag_clear(DMA1_HDT2_FLAG);
+    dma_flag_clear(DMA1_DTERR2_FLAG);
+
+    /* 4. Очистка аппаратных флагов окончания конверсии (OCCE) и переполнения (OCCO) */
+    adc_flag_clear(ADC1, ADC_OCCE_FLAG);
+    adc_flag_clear(ADC1, ADC_OCCO_FLAG);
+    adc_flag_clear(ADC2, ADC_OCCE_FLAG);
+    adc_flag_clear(ADC2, ADC_OCCO_FLAG);
+
+    /* 5. Установка адреса целевого буфера и счетчика передачи (10 000 полуслов) */
     DMA1_CHANNEL1->maddr = addr_adc1;
     DMA1_CHANNEL1->dtcnt = COBA_ADC_DMA_BUFFER_SIZE;
-    DMA2_CHANNEL1->maddr = addr_adc2;
-    DMA2_CHANNEL1->dtcnt = COBA_ADC_DMA_BUFFER_SIZE;
+    DMA1_CHANNEL2->maddr = addr_adc2;
+    DMA1_CHANNEL2->dtcnt = COBA_ADC_DMA_BUFFER_SIZE;
 
-    dma_flag_clear(DMA1_FDT1_FLAG);
-    dma_flag_clear(DMA2_FDT1_FLAG);
-
+    /* 6. Включение каналов DMA */
     dma_channel_enable(DMA1_CHANNEL1, TRUE);
-    dma_channel_enable(DMA2_CHANNEL1, TRUE);
+    dma_channel_enable(DMA1_CHANNEL2, TRUE);
 }
 
 void coba_receiver_start_conversion(void) {
+    /* Синхронный старт преобразования обоих АЦП программным триггером */
     adc_ordinary_software_trigger_enable(ADC1, TRUE);
     adc_ordinary_software_trigger_enable(ADC2, TRUE);
 }
 
 bool coba_receiver_is_completed(coba_emitter_id_t emitter_stage) {
-    if (dma_flag_get(DMA1_FDT1_FLAG) && dma_flag_get(DMA2_FDT1_FLAG)) {
+    if (dma_flag_get(DMA1_FDT1_FLAG) && dma_flag_get(DMA1_FDT2_FLAG)) {
+        /* Оцифровка окна 5 мс завершена: останавливаем триггер АЦП */
+        adc_ordinary_software_trigger_enable(ADC1, FALSE);
+        adc_ordinary_software_trigger_enable(ADC2, FALSE);
+
+        dma_channel_enable(DMA1_CHANNEL1, FALSE);
+        dma_channel_enable(DMA1_CHANNEL2, FALSE);
+
+        dma_flag_clear(DMA1_FDT1_FLAG);
+        dma_flag_clear(DMA1_FDT2_FLAG);
+
+        adc_flag_clear(ADC1, ADC_OCCE_FLAG);
+        adc_flag_clear(ADC1, ADC_OCCO_FLAG);
+        adc_flag_clear(ADC2, ADC_OCCE_FLAG);
+        adc_flag_clear(ADC2, ADC_OCCO_FLAG);
+
         if (emitter_stage == COBA_EMITTER_1) {
             s_acq_context.t1_ready = true;
         } else {
@@ -158,7 +199,7 @@ void coba_receiver_extract_channel(coba_emitter_id_t emitter_stage,
     coba_raw_burst_data_t *burst = (emitter_stage == COBA_EMITTER_1) ?
                                    &s_acq_context.t1_data :
                                    &s_acq_context.t2_data;
-    uint16_t *src_buf;
+    const uint16_t *src_buf;
     uint32_t offset;
 
     switch (rx_index) {

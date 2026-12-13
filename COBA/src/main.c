@@ -4,7 +4,7 @@
  * @details Реализует конечный автомат циклов зондирования TDMA (50 Гц),
  *          сбор данных по DMA с двух АЦП (ADC1/ADC2), цифровую обработку
  *          сигналов ToF, трилатерацию положения излучателей T1/T2,
- *          проверку калиброванной базы, передачу телеметрии по Ethernet UDP,
+ *          проверку калиброванной базы, передачу телеметрии и сырых отсчетов по Ethernet UDP,
  *          а также прием UDP настроек и ARP.
  * Target MCU: Artery AT32F437ZMT7 (ARM Cortex-M4F, 288 MHz)
  * Library:    AT32F435_437_Firmware_Library_EN_V2.1.0 (2022-08-16)
@@ -53,6 +53,7 @@ typedef enum {
 
 /* Системный счетчик времени в миллисекундах */
 static volatile uint32_t s_system_ticks_ms = 0;
+static uint16_t s_frame_counter = 0;
 
 /* Конфигурация геометрии рамки и калибровочных констант системы */
 static coba_system_config_t s_system_config;
@@ -204,7 +205,6 @@ static void coba_process_channel_tof(coba_emitter_id_t emitter,
     if (tof_res.is_valid) {
         *out_distance_mm = tof_res.distance_meters * 1000.0f;
     } else {
-        /* При недостоверном сигнале выставляем заведомо некорректное значение */
         *out_distance_mm = -1.0f;
     }
 }
@@ -257,6 +257,7 @@ int main(void) {
             case COBA_FSM_IDLE: {
                 if ((current_time_ms - last_frame_time_ms) >= COBA_CYCLE_PERIOD_MS) {
                     last_frame_time_ms = current_time_ms;
+                    s_frame_counter++;
                     fsm_state = COBA_FSM_PROBE_T1_START;
                 }
                 break;
@@ -288,7 +289,6 @@ int main(void) {
                     state_timeout_start_ms = current_time_ms;
                     fsm_state = COBA_FSM_SETTLING_PAUSE;
                 } else if ((current_time_ms - state_timeout_start_ms) > COBA_ACQUISITION_TIMEOUT_MS) {
-                    /* Таймаут DMA - переход к следующей фазе с сохранением такта */
                     state_timeout_start_ms = current_time_ms;
                     fsm_state = COBA_FSM_SETTLING_PAUSE;
                 }
@@ -330,7 +330,6 @@ int main(void) {
                 if (coba_receiver_is_completed(COBA_EMITTER_2)) {
                     fsm_state = COBA_FSM_PROCESS_AND_SOLVE;
                 } else if ((current_time_ms - state_timeout_start_ms) > COBA_ACQUISITION_TIMEOUT_MS) {
-                    /* Таймаут DMA - переход к обработке собранных данных */
                     fsm_state = COBA_FSM_PROCESS_AND_SOLVE;
                 }
                 break;
@@ -340,12 +339,12 @@ int main(void) {
              * Фаза 4 и 5: DSP обработка ToF, трилатерация, фильтрация и передача
              * ---------------------------------------------------------------- */
             case COBA_FSM_PROCESS_AND_SOLVE: {
-                /* Расчет дистанций от излучателя T1 до четырех приемников R0..R3 */
+                /* Расчет дистанций от излучателя T1 */
                 for (uint8_t rx = 0; rx < COBA_RX_CHANNELS_NUM; rx++) {
                     coba_process_channel_tof(COBA_EMITTER_1, rx, &s_dist_t1[rx]);
                 }
 
-                /* Расчет дистанций от излучателя T2 до четырех приемников R0..R3 */
+                /* Расчет дистанций от излучателя T2 */
                 for (uint8_t rx = 0; rx < COBA_RX_CHANNELS_NUM; rx++) {
                     coba_process_channel_tof(COBA_EMITTER_2, rx, &s_dist_t2[rx]);
                 }
@@ -360,15 +359,27 @@ int main(void) {
                 const float dt_sec = (float)COBA_CYCLE_PERIOD_MS * 0.001f;
                 coba_filter_update(&s_kalman_filter, &raw_pose, dt_sec, &filtered_pose);
 
-                /* Если трилатерация не сошлась, флаг кадра помечается недостоверным */
                 if (!pose_ok) {
                     filtered_pose.frame_valid = false;
                 }
 
-                /* Отправка бинарного пакета телеметрии с меткой времени дефектоскопу (Ethernet UDP + USART) */
+                /* Отправка кадра телеметрии */
                 coba_comm_send_telemetry(&filtered_pose, current_time_ms);
 
-                /* Возврат в режим ожидания следующего полукадра */
+                /* 
+                 * Потоковая передача сырых отсчетов выбранного канала:
+                 * Передает все 10 фрагментов (полные 5000 точек) одного канала за фрейм,
+                 * гарантируя стабильный такт 50 Гц генерации импульсов.
+                 */
+                coba_emitter_id_t stream_em;
+                uint8_t stream_ch;
+                if (coba_comm_get_active_stream_channel(&stream_em, &stream_ch)) {
+                    coba_receiver_extract_channel(stream_em, stream_ch, s_raw_samples);
+                    coba_comm_send_raw_channel(stream_em, stream_ch, s_raw_samples, s_frame_counter);
+                    coba_comm_notify_frame_end();
+                }
+
+                /* Возврат в режим ожидания следующего фрейма */
                 fsm_state = COBA_FSM_IDLE;
                 break;
             }

@@ -19,7 +19,7 @@ extern "C" {
 #define COBA_PHY_TARGET_BOARD             COBA_PHY_TARGET_AT_START_DM9162
 #endif
 
-/* Физический адрес чипа PHY на шине MDIO (на плате AT-START-F437 равен 0x03) */
+/* Физический адрес чипа PHY на шине MDIO (на плате AT-START-F437 строго 0x03) */
 #if (COBA_PHY_TARGET_BOARD == COBA_PHY_TARGET_AT_START_DM9162)
 #define COBA_PHY_ADDRESS                  0x03U
 #else
@@ -27,13 +27,13 @@ extern "C" {
 #endif
 
 /* ============================================================================
- * Регистры IEEE 802.3 и специализированные регистры DM9162 (из at32_emac.h)
+ * Регистры IEEE 802.3 и специализированные регистры DM9162
  * ============================================================================ */
 #define PHY_CONTROL_REG                   0x00U  /* Basic Mode Control Register (BMCR) */
 #define PHY_STATUS_REG                    0x01U  /* Basic Mode Status Register (BMSR) */
 #define PHY_ID1_REG                       0x02U  /* PHY Identifier 1 */
 #define PHY_ID2_REG                       0x03U  /* PHY Identifier 2 */
-#define PHY_SPECIFIED_CS_REG              0x11U  /* DM9162 Specified Configuration and Status Register (DSCR) */
+#define PHY_SPECIFIED_CS_REG              0x11U  /* DM9162 Specified Configuration and Status Register */
 
 #define PHY_RESET                         ((uint16_t)0x8000)
 #define PHY_AUTONEGOTIATION               ((uint16_t)0x1000)
@@ -66,9 +66,6 @@ bool coba_eth_bsp_phy_is_linked(void);
 
 /**
  * @brief Считывание согласованной скорости и дуплекса из регистра 0x11
- * @param is_full_duplex Указатель для записи флага дуплекса (true = Full, false = Half)
- * @param is_100m Указатель для записи скорости (true = 100M, false = 10M)
- * @return true если регистр успешно считан
  */
 bool coba_eth_bsp_phy_get_speed_duplex(bool *is_full_duplex, bool *is_100m);
 

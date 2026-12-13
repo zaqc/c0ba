@@ -22,8 +22,8 @@ extern "C" {
 #define COBA_NET_MAC_ADDR           {0x02, 0x00, 0xC0, 0xBA, 0x00, 0x01}
 
 #define COBA_NET_BUF_SIZE           1536U
-#define COBA_NET_TX_DESC_CNT        2U
-#define COBA_NET_RX_DESC_CNT        4U
+#define COBA_NET_TX_DESC_CNT        16U
+#define COBA_NET_RX_DESC_CNT        8U
 
 /**
  * @brief Прототип функции обратного вызова при получении UDP датаграммы
@@ -58,11 +58,17 @@ void coba_net_poll(void);
 void coba_net_send_raw(const uint8_t *data, uint16_t len);
 
 /**
- * @brief Отправка UDP датаграммы на активный хост дефектоскопа
+ * @brief Отправка UDP датаграммы с гарантированным ожиданием и перезарядкой DMA
  * @param payload Указатель на полезную нагрузку
  * @param payload_len Размер полезной нагрузки (байт)
+ * @return true если пакет успешно передан контроллеру DMA
  */
-void coba_net_send_udp(const uint8_t *payload, uint16_t payload_len);
+bool coba_net_send_udp(const uint8_t *payload, uint16_t payload_len);
+
+/**
+ * @brief Принудительный запуск передачи всех поставленных в очередь дескрипторов DMA
+ */
+void coba_net_flush_tx(void);
 
 /**
  * @brief Проверка аппаратного статуса линка

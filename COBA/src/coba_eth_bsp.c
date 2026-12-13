@@ -123,21 +123,29 @@ void coba_eth_bsp_gpio_init(void) {
 bool coba_eth_bsp_phy_init(void) {
     uint16_t data = 0;
     uint32_t timeout = 0;
+    bool found = false;
 
-    /* Дефолтный адрес PHY для AT-START (DM9162 = 0x03) */
-    s_detected_phy_addr = (COBA_PHY_TARGET_BOARD == COBA_PHY_TARGET_AT_START_DM9162) ? 0x03U : 0x00U;
-
-    /* Автопоиск адреса на шине SMI, если по дефолтному адресу ответа нет */
+    /* Проверка адреса по умолчанию (0x03 для AT-START DM9162) */
+    s_detected_phy_addr = COBA_PHY_ADDRESS;
     uint16_t id1 = 0;
-    if (emac_phy_register_read(s_detected_phy_addr, PHY_ID1_REG, &id1) == ERROR || id1 == 0x0000 || id1 == 0xFFFF) {
+    if (emac_phy_register_read(s_detected_phy_addr, PHY_ID1_REG, &id1) == SUCCESS &&
+        id1 != 0x0000 && id1 != 0xFFFF) {
+        found = true;
+    } else {
+        /* Автопоиск адреса PHY на шине MDIO (0..31) */
         for (uint8_t addr = 0; addr < 32; addr++) {
             if (emac_phy_register_read(addr, PHY_ID1_REG, &id1) == SUCCESS) {
                 if (id1 != 0x0000 && id1 != 0xFFFF) {
                     s_detected_phy_addr = addr;
+                    found = true;
                     break;
                 }
             }
         }
+    }
+
+    if (!found) {
+        s_detected_phy_addr = COBA_PHY_ADDRESS;
     }
 
     /* Программный сброс PHY через регистр BMCR (бит 15) */
@@ -152,12 +160,12 @@ bool coba_eth_bsp_phy_init(void) {
         }
     } while ((data & PHY_RESET) && (--timeout > 0));
 
-    /*
-     * Пауза для стабилизации аналоговой части DM9162.
-     * DM9162 после сброса по умолчанию выставляет BMCR = 0x3100
-     * (100 Mbps, Full Duplex, Auto-Negotiation включено).
-     */
     coba_eth_bsp_delay_ms(100);
+
+    /* Включение автосогласования скорости и дуплекса */
+    emac_phy_register_write(s_detected_phy_addr, PHY_CONTROL_REG,
+                            PHY_AUTONEGOTIATION | PHY_RESTART_AUTONEGOTIATION);
+    coba_eth_bsp_delay_ms(50);
 
     return true;
 }
