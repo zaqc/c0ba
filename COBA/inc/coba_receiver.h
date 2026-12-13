@@ -3,6 +3,7 @@
 
 #include "at32f435_437.h"
 #include "coba_config.h"
+#include "coba_emitter.h"
 
 #ifdef __cplusplus
 extern "C" {
