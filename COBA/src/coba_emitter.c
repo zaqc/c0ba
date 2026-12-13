@@ -1,3 +1,8 @@
+/**
+ * @file coba_emitter.c
+ * @brief Драйвер пьезоизлучателей T1 и T2 ультразвуковой пачки 40 кГц
+ */
+
 #include "coba_emitter.h"
 
 /* Конфигурация выводов:
@@ -48,7 +53,7 @@ void coba_emitter_trigger(coba_emitter_id_t emitter) {
      * прецизионный цикл задержки с калиброванным счетчиком тактов.
      */
     const uint32_t half_period_ticks = (system_core_clock / COBA_ULTRASONIC_FREQ_HZ) / 2U;
-    GPIO_TypeDef *port = (emitter == COBA_EMITTER_1) ? TX1_GPIO_PORT : TX2_GPIO_PORT;
+    gpio_type *port = (emitter == COBA_EMITTER_1) ? TX1_GPIO_PORT : TX2_GPIO_PORT;
     uint16_t pin       = (emitter == COBA_EMITTER_1) ? TX1_GPIO_PIN  : TX2_GPIO_PIN;
 
     for (uint32_t pulse = 0; pulse < COBA_BURST_PULSE_COUNT; pulse++) {
