@@ -27,13 +27,16 @@ void coba_eth_bsp_gpio_init(void) {
     /* 2. Конфигурация режима RMII в SCFG до включения тактирования EMAC */
     scfg_emac_interface_set(SCFG_EMAC_SELECT_RMII);
 
-    /* 3. Гарантированный запуск внешнего кварцевого резонатора HEXT (25 МГц) */
-    crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, TRUE);
-    while (crm_flag_get(CRM_HEXT_STABLE_FLAG) != SET);
-
-    /* Сброс делителей CLKOUT1 (деление на 1) и выбор HEXT как источника для PA8 */
-    CRM->misc1 &= ~((0x07U << 28) | (0x01U << 31));
-    crm_clock_out1_set(CRM_CLKOUT1_HEXT);
+    /* 3. Генерация 25.000 МГц на PA8 (CLKOUT1) для тактирования XI чипа DM9162:
+     *    Кварцевый резонатор HEXT на плате = 8.000 МГц.
+     *    Системный PLL настроен на 250.000 МГц (8 МГц / 1 * 125 / 4).
+     *    Выбираем источником CLKOUT1 выход PLL и делим на 10 (div1 = 5, div2 = 2):
+     *    250 МГц / (5 * 2) = 25.000 МГц
+     */
+    crm_clock_out1_set(CRM_CLKOUT1_PLL);
+    crm_clkout_div_set(CRM_CLKOUT_DIV1_5, CRM_CLKOUT_DIV2_2);
+    CRM->misc1 = (CRM->misc1 & ~((0x07U << 28) | (0x01U << 31))) |
+                 ((0x07U << 28) | (0x01U << 31));
 
     gpio_default_para_init(&gpio_init_struct);
     gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
