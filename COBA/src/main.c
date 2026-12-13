@@ -4,7 +4,8 @@
  * @details Реализует конечный автомат циклов зондирования TDMA (50 Гц),
  *          сбор данных по DMA с двух АЦП (ADC1/ADC2), цифровую обработку
  *          сигналов ToF, трилатерацию положения излучателей T1/T2,
- *          проверку калиброванной базы и фильтрацию положения датчика.
+ *          проверку калиброванной базы, передачу телеметрии по Ethernet UDP,
+ *          а также прием UDP настроек и ARP.
  * Target MCU: Artery AT32F437ZMT7 (ARM Cortex-M4F, 288 MHz)
  * Library:    AT32F435_437_Firmware_Library_EN_V2.1.0 (2022-08-16)
  */
@@ -73,6 +74,7 @@ static float s_dist_t2[COBA_RX_CHANNELS_NUM];
 
 static void system_dwt_cycle_counter_init(void);
 static void system_systick_init(void);
+static void coba_systick_restore(void);
 static void coba_system_setup_defaults(void);
 static void coba_process_channel_tof(coba_emitter_id_t emitter,
                                      uint8_t rx_idx,
@@ -87,15 +89,19 @@ static void coba_process_channel_tof(coba_emitter_id_t emitter,
  */
 void SysTick_Handler(void) {
     s_system_ticks_ms++;
+
+    /* Фоновый хук сетевых интервалов Ethernet */
+    coba_comm_eth_systick_hook();
 }
 
 /* ============================================================================
- * Инициализация аппаратных модулей ядра
+ * Инициализация и защита системного таймера ядра
  * ============================================================================ */
 
 /**
  * @brief Включение аппаратного счетчика циклов DWT CYCCNT в ядре ARM Cortex-M4
  * @details Необходим для прецизионного формирования полупериодов 12.5 мкс пачки 40 кГц
+ *          и независимых аппаратных задержек
  */
 static void system_dwt_cycle_counter_init(void) {
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -105,10 +111,34 @@ static void system_dwt_cycle_counter_init(void) {
 
 /**
  * @brief Инициализация таймера SysTick с периодом прерываний 1 миллисекунда
+ * @details Устанавливает наивысший приоритет (0) в группе NVIC_PRIORITY_GROUP_4,
+ *          гарантируя невозможность вытеснения или блокировки со стороны EMAC/Ethernet
  */
 static void system_systick_init(void) {
     system_core_clock_update();
+
+    /* Единая 4-битная группировка приоритетов прерываний */
+    nvic_priority_group_config(NVIC_PRIORITY_GROUP_4);
+
+    /* Инициализация таймера на 1 мс */
     SysTick_Config(system_core_clock / 1000U);
+
+    /* Принудительно задаем наивысший приоритет SysTick */
+    NVIC_SetPriority(SysTick_IRQn, 0);
+}
+
+/**
+ * @brief Восстановление конфигурации прерывания SysTick
+ * @details Вызывается после инициализации внешних библиотек и Ethernet,
+ *          которые могут сбрасывать бит TICKINT функцией delay_ms()
+ */
+static void coba_systick_restore(void) {
+    SysTick->LOAD = (system_core_clock / 1000U) - 1U;
+    SysTick->VAL  = 0U;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | 
+                    SysTick_CTRL_TICKINT_Msk   | 
+                    SysTick_CTRL_ENABLE_Msk;
+    NVIC_SetPriority(SysTick_IRQn, 0);
 }
 
 /**
@@ -193,7 +223,10 @@ int main(void) {
     /* 3. Инициализация периферийных аппаратных модулей C0BA */
     coba_emitter_init();   /* PE11 (T1) и PF13 (T2) */
     coba_receiver_init();  /* ADC1 (PA0, PC0), ADC2 (PC2, PC3), DMA1, DMA2, DMAMUX */
-    coba_comm_init();      /* USART1 телеметрии с DMA/FIFO */
+    coba_comm_init();      /* Ethernet (RMII EMAC DMA UDP) + резервный USART1 */
+
+    /* Восстановление SysTick после инициализации EMAC / PHY */
+    coba_systick_restore();
 
     /* Переменные состояния FSM */
     coba_fsm_state_t fsm_state = COBA_FSM_IDLE;
@@ -202,6 +235,15 @@ int main(void) {
 
     /* Главный исполнительный цикл системы */
     while (1) {
+        /* Сторожевой контроль: автоматическое восстановление SysTick при сбое сторонними драйверами */
+        if ((SysTick->CTRL & (SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_TICKINT_Msk)) != 
+            (SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_TICKINT_Msk)) {
+            coba_systick_restore();
+        }
+
+        /* Неблокирующий опрос входящих пакетов: ARP и UDP команд настройки */
+        coba_comm_poll(&s_system_config, &s_kalman_filter);
+
         uint32_t current_time_ms = s_system_ticks_ms;
 
         switch (fsm_state) {
@@ -319,7 +361,7 @@ int main(void) {
                     filtered_pose.frame_valid = false;
                 }
 
-                /* Отправка бинарного пакета телеметрии с меткой времени дефектоскопу */
+                /* Отправка бинарного пакета телеметрии с меткой времени дефектоскопу (Ethernet UDP + USART) */
                 coba_comm_send_telemetry(&filtered_pose, current_time_ms);
 
                 /* Возврат в режим ожидания следующего полукадра */

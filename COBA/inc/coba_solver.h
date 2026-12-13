@@ -22,6 +22,16 @@ typedef struct {
 void coba_solver_init(const coba_system_config_t *sys_cfg);
 
 /**
+ * @brief Получение текущей конфигурации решателя
+ */
+void coba_solver_get_config(coba_system_config_t *out_cfg);
+
+/**
+ * @brief Динамическое обновление геометрических параметров рамки и базы
+ */
+void coba_solver_set_config(const coba_system_config_t *new_cfg);
+
+/**
  * @brief Трилатерация положения излучателя по 4 измеренным дистанциям
  * @param distances Массив дистанций [d0, d1, d2, d3] в миллиметрах
  * @param out_pos Выходная оценка положения (x, y)

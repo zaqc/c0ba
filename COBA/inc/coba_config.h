@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "coba_eth_bsp.h"
 
 #ifdef __cplusplus
 extern "C" {

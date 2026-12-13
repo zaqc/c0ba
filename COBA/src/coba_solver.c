@@ -26,6 +26,18 @@ void coba_solver_init(const coba_system_config_t *sys_cfg) {
     }
 }
 
+void coba_solver_get_config(coba_system_config_t *out_cfg) {
+    if (out_cfg != NULL) {
+        *out_cfg = s_config;
+    }
+}
+
+void coba_solver_set_config(const coba_system_config_t *new_cfg) {
+    if (new_cfg != NULL) {
+        s_config = *new_cfg;
+    }
+}
+
 bool coba_solver_trilaterate(const float distances[COBA_RX_CHANNELS_NUM], coba_point2d_t *out_pos) {
     /*
      * Итерационный метод Гаусса-Ньютона минимизации невязки:
