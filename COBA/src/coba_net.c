@@ -66,8 +66,8 @@ static void coba_net_dma_init(void) {
         }
     }
 
-    emac_dma_tx_list_address_set((uint32_t)&s_dma_tx_desc_tab[0]);
-    emac_dma_rx_list_address_set((uint32_t)&s_dma_rx_desc_tab[0]);
+    EMAC_DMA->tdladdr = (uint32_t)&s_dma_tx_desc_tab[0];
+    EMAC_DMA->rdladdr = (uint32_t)&s_dma_rx_desc_tab[0];
 
     s_tx_desc_index = 0;
     s_rx_desc_index = 0;
@@ -226,30 +226,30 @@ void coba_net_init(void) {
 
     /* 3. Сброс блока EMAC */
     emac_reset();
-    uint32_t rst_timeout = 50000U;
-    while (emac_reset_status_get() == SET && (--rst_timeout) > 0);
 
     /* 4. Конфигурация MAC и DMA контроллера */
     emac_control_config_type emac_control_struct;
     emac_dma_config_type emac_dma_struct;
-    emac_default_para_init(&emac_control_struct, &emac_dma_struct);
 
-    emac_control_struct.auto_negotiation            = EMAC_AUTO_NEGOTIATION_ON;
-    emac_control_struct.fast_ethernet_speed         = EMAC_SPEED_100M;
+    emac_control_para_init(&emac_control_struct);
+    emac_control_struct.fast_ethernet_speed         = EMAC_SPEED_100MBPS;
     emac_control_struct.duplex_mode                 = EMAC_FULL_DUPLEX;
-    emac_control_struct.checksum_offload            = EMAC_CHECKSUM_OFFLOAD_ENABLE;
-    emac_control_struct.inter_frame_gap             = EMAC_INTER_FRAME_GAP_96BIT;
-    emac_control_struct.carrier_sense_enable        = TRUE;
+    emac_control_struct.ipv4_checksum_offload       = TRUE;
+    emac_control_struct.interframe_gap              = EMAC_INTERFRAME_GAP_96BIT;
+    emac_control_struct.carrier_sense_disable       = FALSE;
     emac_control_struct.receive_own_disable         = FALSE;
     emac_control_struct.retry_disable               = FALSE;
-    emac_control_struct.deferral_check_enable       = FALSE;
+    emac_control_struct.deferral_check              = FALSE;
+    emac_control_config(&emac_control_struct);
 
+    emac_dma_para_init(&emac_dma_struct);
     emac_dma_struct.rsf_enable                      = TRUE;
     emac_dma_struct.tsf_enable                      = TRUE;
     emac_dma_struct.osf_enable                      = TRUE;
     emac_dma_struct.aab_enable                      = TRUE;
+    emac_dma_config(&emac_dma_struct);
 
-    emac_local_address_set(EMAC_ADDRESS_0, (uint8_t *)s_local_mac);
+    emac_local_address_set((uint8_t *)s_local_mac);
 
     /* 5. Инициализация кольцевых дескрипторов DMA */
     coba_net_dma_init();
@@ -264,10 +264,14 @@ void coba_net_init(void) {
     nvic_irq_enable(EMAC_IRQn, 6, 0);
 
     /* Включение EMAC DMA передачи и приема */
-    emac_transmitter_enable(TRUE);
+    emac_trasmitter_enable(TRUE);
     emac_receiver_enable(TRUE);
-    emac_dma_transmission_enable(TRUE);
-    emac_dma_reception_enable(TRUE);
+
+    /* Очистка буфера FIFO передачи (FTF) через регистр OPM */
+    EMAC_DMA->opm |= (1U << 20);
+    while (EMAC_DMA->opm & (1U << 20));
+
+    EMAC_DMA->opm |= (1U << 13) | (1U << 1); /* ST: Start Transmission, SR: Start Reception */
 }
 
 void coba_net_set_udp_callback(coba_net_udp_rx_callback_t callback) {
@@ -292,7 +296,7 @@ void coba_net_send_raw(const uint8_t *data, uint16_t len) {
     dma_desc->controlsize = (len & EMAC_DMATXDESC_TBS1);
     dma_desc->status |= (EMAC_DMATXDESC_FS | EMAC_DMATXDESC_LS | EMAC_DMATXDESC_OWN);
 
-    emac_dma_poll_tx_start();
+    EMAC_DMA->tpd = 0U;
     s_tx_desc_index = (s_tx_desc_index + 1) % COBA_NET_TX_DESC_CNT;
 }
 
@@ -353,7 +357,7 @@ void coba_net_send_udp(const uint8_t *payload, uint16_t payload_len) {
     dma_desc->controlsize = (idx & EMAC_DMATXDESC_TBS1);
     dma_desc->status |= (EMAC_DMATXDESC_FS | EMAC_DMATXDESC_LS | EMAC_DMATXDESC_OWN);
 
-    emac_dma_poll_tx_start();
+    EMAC_DMA->tpd = 0U;
     s_tx_desc_index = (s_tx_desc_index + 1) % COBA_NET_TX_DESC_CNT;
 }
 
@@ -412,7 +416,7 @@ void coba_net_poll(void) {
         }
 
         rx_desc->status |= EMAC_DMARXDESC_OWN;
-        emac_dma_poll_rx_start();
+        EMAC_DMA->rpd = 0U;
         s_rx_desc_index = (s_rx_desc_index + 1) % COBA_NET_RX_DESC_CNT;
     }
 }
