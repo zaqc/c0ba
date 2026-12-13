@@ -11,6 +11,7 @@
  */
 
 #include "at32f435_437.h"
+#include "at32f435_437_clock.h"
 #include "coba_config.h"
 #include "coba_emitter.h"
 #include "coba_receiver.h"
@@ -213,14 +214,17 @@ static void coba_process_channel_tof(coba_emitter_id_t emitter,
  * ============================================================================ */
 
 int main(void) {
-    /* 1. Инициализация низкоуровневых систем ядра и тактирования */
+    /* 1. Настройка системного тактирования микроконтроллера на 288 МГц (HEXT 25 МГц -> PLL) */
+    system_clock_config();
+
+    /* 2. Инициализация низкоуровневых систем ядра и тактирования */
     system_systick_init();
     system_dwt_cycle_counter_init();
 
-    /* 2. Инициализация параметров геометрии, базы и термокомпенсации */
+    /* 3. Инициализация параметров геометрии, базы и термокомпенсации */
     coba_system_setup_defaults();
 
-    /* 3. Инициализация периферийных аппаратных модулей C0BA */
+    /* 4. Инициализация периферийных аппаратных модулей C0BA */
     coba_emitter_init();   /* PE11 (T1) и PF13 (T2) */
     coba_receiver_init();  /* ADC1 (PA0, PC0), ADC2 (PC2, PC3), DMA1, DMA2, DMAMUX */
     coba_comm_init();      /* Ethernet (RMII EMAC DMA UDP) + резервный USART1 */

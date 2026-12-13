@@ -214,21 +214,24 @@ static void coba_net_handle_icmp(const uint8_t *frame, uint16_t frame_len) {
 }
 
 void coba_net_init(void) {
-    /* 1. Тактирование блока EMAC и контроллера DMA */
+    /*
+     * 1. Настройка GPIO RMII, включение режима SCFG RMII и генерация 25 МГц (PA8 CLKOUT)
+     * Должно выполняться ДО подачи тактирования на контроллер EMAC!
+     */
+    coba_eth_bsp_gpio_init();
+
+    /* 2. Тактирование блока EMAC и контроллера DMA */
     crm_periph_clock_enable(CRM_EMAC_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_EMACTX_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_EMACRX_PERIPH_CLOCK, TRUE);
 
-    /* 2. Настройка выводов RMII */
-    coba_eth_bsp_gpio_init();
-
-    /* 3. Сброс контроллера EMAC */
+    /* 3. Программный сброс контроллера EMAC */
     emac_reset();
 
-    /* 4. Настройка делителя частоты тактирования SMI */
+    /* 4. Настройка делителя частоты тактирования SMI (MDC Clock) */
     emac_clock_range_set();
 
-    /* 5. Инициализация и программный сброс чипа PHY (DM9162 или LAN8720) */
+    /* 5. Инициализация и запуск автосогласования чипа PHY */
     coba_eth_bsp_phy_init();
 
     /* 6. Конфигурация параметров MAC и DMA контроллера */
@@ -258,7 +261,7 @@ void coba_net_init(void) {
     /* 7. Инициализация кольцевых дескрипторов DMA */
     coba_net_dma_init();
 
-    /* Проверка наличия линка при старте */
+    /* Первоначальная проверка наличия линка */
     s_net_link_up = coba_eth_bsp_phy_is_linked();
 
     /* Разрешение прерываний EMAC */

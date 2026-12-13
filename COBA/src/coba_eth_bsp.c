@@ -2,11 +2,6 @@
 
 static uint8_t s_detected_phy_addr = 0x01U;
 
-/* Вывод аппаратного сброса PHY (на плате AT-START-F437 пин RST подключен к PD14) */
-#define PHY_RESET_PORT          GPIOD
-#define PHY_RESET_PIN           GPIO_PINS_14
-#define PHY_RESET_CRM           CRM_GPIOD_PERIPH_CLOCK
-
 void coba_eth_bsp_delay_ms(uint32_t ms) {
     uint32_t ticks_per_ms = system_core_clock / 1000U;
     while (ms--) {
@@ -20,7 +15,7 @@ void coba_eth_bsp_delay_ms(uint32_t ms) {
 void coba_eth_bsp_gpio_init(void) {
     gpio_init_type gpio_init_struct;
 
-    /* Включение тактирования портов GPIO и системного конфигуратора SCFG */
+    /* 1. Тактирование всех необходимых портов GPIO и конфигуратора SCFG */
     crm_periph_clock_enable(CRM_GPIOA_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_GPIOB_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_GPIOC_PERIPH_CLOCK, TRUE);
@@ -29,30 +24,32 @@ void coba_eth_bsp_gpio_init(void) {
     crm_periph_clock_enable(CRM_GPIOG_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_SCFG_PERIPH_CLOCK, TRUE);
 
-    /* Выбор режима RMII в SCFG */
+    /* 2. Конфигурация режима RMII в SCFG до включения тактирования EMAC */
     scfg_emac_interface_set(SCFG_EMAC_SELECT_RMII);
 
-    /* Аппаратный сброс PHY через PD14 */
+    /* 3. Гарантированный запуск внешнего кварцевого резонатора HEXT (25 МГц) */
+    crm_clock_source_enable(CRM_CLOCK_SOURCE_HEXT, TRUE);
+    while (crm_flag_get(CRM_HEXT_STABLE_FLAG) != SET);
+
+    /* Сброс делителей CLKOUT1 (деление на 1) и выбор HEXT как источника для PA8 */
+    CRM->misc1 &= ~((0x07U << 28) | (0x01U << 31));
+    crm_clock_out1_set(CRM_CLKOUT1_HEXT);
+
     gpio_default_para_init(&gpio_init_struct);
-    gpio_init_struct.gpio_pins           = PHY_RESET_PIN;
-    gpio_init_struct.gpio_mode           = GPIO_MODE_OUTPUT;
+    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
     gpio_init_struct.gpio_out_type       = GPIO_OUTPUT_PUSH_PULL;
     gpio_init_struct.gpio_pull           = GPIO_PULL_NONE;
-    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
-    gpio_init(PHY_RESET_PORT, &gpio_init_struct);
-
-    gpio_bits_reset(PHY_RESET_PORT, PHY_RESET_PIN);
-    coba_eth_bsp_delay_ms(25);
-    gpio_bits_set(PHY_RESET_PORT, PHY_RESET_PIN);
-    coba_eth_bsp_delay_ms(50);
-
-    /* Общие базовые параметры для RMII пинов */
-    gpio_default_para_init(&gpio_init_struct);
-    gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
     gpio_init_struct.gpio_mode           = GPIO_MODE_MUX;
-    gpio_init_struct.gpio_out_type       = GPIO_OUTPUT_PUSH_PULL;
-    gpio_init_struct.gpio_pull           = GPIO_PULL_NONE;
 
+    /* PA8 -> CLKOUT1 (MUX 0, выдача 25 МГц на вывод XI чипа DM9162) */
+    gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE8, GPIO_MUX_0);
+    gpio_init_struct.gpio_pins = GPIO_PINS_8;
+    gpio_init(GPIOA, &gpio_init_struct);
+
+    /* Задержка для стабилизации тактовой частоты и запуска встроенного PLL в DM9162 */
+    coba_eth_bsp_delay_ms(100);
+
+    /* 4. Настройка сигнальных выводов RMII */
     /* PA2 -> MDIO */
     gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE2, GPIO_MUX_11);
     gpio_init_struct.gpio_pins = GPIO_PINS_2;
@@ -70,14 +67,9 @@ void coba_eth_bsp_gpio_init(void) {
     gpio_init_struct.gpio_pins = GPIO_PINS_8 | GPIO_PINS_9 | GPIO_PINS_10;
     gpio_init(GPIOD, &gpio_init_struct);
 
-    /* PA1 -> REF_CLK */
+    /* PA1 -> RMII_REF_CLK (50 МГц от PHY) */
     gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE1, GPIO_MUX_11);
     gpio_init_struct.gpio_pins = GPIO_PINS_1;
-    gpio_init(GPIOA, &gpio_init_struct);
-
-    /* PA8 -> CLKOUT (MUX 0) */
-    gpio_pin_mux_config(GPIOA, GPIO_PINS_SOURCE8, GPIO_MUX_0);
-    gpio_init_struct.gpio_pins = GPIO_PINS_8;
     gpio_init(GPIOA, &gpio_init_struct);
 
     /* Выводы передачи RMII TX */
@@ -102,9 +94,9 @@ void coba_eth_bsp_gpio_init(void) {
 bool coba_eth_bsp_phy_init(void) {
     bool found = false;
 
-    coba_eth_bsp_delay_ms(50);
+    coba_eth_bsp_delay_ms(20);
 
-    /* Полнодиапазонный автопоиск адреса PHY (0..31) */
+    /* Автопоиск адреса PHY (0..31) */
     for (uint8_t addr = 0; addr < 32; addr++) {
         uint16_t id1 = 0;
         if (emac_phy_register_read(addr, PHY_REG_ID1, &id1) == SUCCESS) {
@@ -122,7 +114,7 @@ bool coba_eth_bsp_phy_init(void) {
 
     /* Программный сброс PHY через регистр BMCR */
     emac_phy_register_write(s_detected_phy_addr, PHY_REG_BMCR, PHY_BMCR_RESET);
-    coba_eth_bsp_delay_ms(20);
+    coba_eth_bsp_delay_ms(10);
 
     uint32_t timeout = 50;
     while (timeout--) {
@@ -134,11 +126,14 @@ bool coba_eth_bsp_phy_init(void) {
         coba_eth_bsp_delay_ms(5);
     }
 
-    /* Включение автосогласования скорости и полнодуплексного режима */
+    /*
+     * Запуск автосогласования скорости и дуплекса.
+     * Записываются только флаги включения и перезапуска автосогласования (0x1200),
+     * как в эталонном драйвере at32_emac.c.
+     */
     emac_phy_register_write(s_detected_phy_addr, PHY_REG_BMCR,
-                            PHY_BMCR_AUTO_NEG_EN | PHY_BMCR_SPEED_100M |
-                            PHY_BMCR_FULL_DUPLEX | PHY_BMCR_RESTART_AUTO_NEG);
-    coba_eth_bsp_delay_ms(20);
+                            PHY_BMCR_AUTO_NEG_EN | PHY_BMCR_RESTART_AUTO_NEG);
+    coba_eth_bsp_delay_ms(10);
 
     return found;
 }
