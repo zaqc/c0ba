@@ -34,9 +34,7 @@ void coba_eth_bsp_gpio_init(void) {
      *    250 МГц / (5 * 2) = 25.000 МГц
      */
     crm_clock_out1_set(CRM_CLKOUT1_PLL);
-    crm_clkout_div_set(CRM_CLKOUT_DIV1_5, CRM_CLKOUT_DIV2_2);
-    CRM->misc1 = (CRM->misc1 & ~((0x07U << 28) | (0x01U << 31))) |
-                 ((0x07U << 28) | (0x01U << 31));
+    crm_clkout_div_set(CRM_CLKOUT_INDEX_1, CRM_CLKOUT_DIV1_5, CRM_CLKOUT_DIV2_2);
 
     gpio_default_para_init(&gpio_init_struct);
     gpio_init_struct.gpio_drive_strength = GPIO_DRIVE_STRENGTH_STRONGER;
@@ -50,7 +48,7 @@ void coba_eth_bsp_gpio_init(void) {
     gpio_init(GPIOA, &gpio_init_struct);
 
     /* Задержка для стабилизации тактовой частоты и запуска встроенного PLL в DM9162 */
-    coba_eth_bsp_delay_ms(100);
+    coba_eth_bsp_delay_ms(250);
 
     /* 4. Настройка сигнальных выводов RMII */
     /* PA2 -> MDIO */
@@ -95,50 +93,51 @@ void coba_eth_bsp_gpio_init(void) {
 }
 
 bool coba_eth_bsp_phy_init(void) {
-    bool found = false;
+    uint16_t data = 0;
+    uint32_t timeout = 0;
 
-    coba_eth_bsp_delay_ms(20);
+    /* Задержка после включения генератора 25 МГц для выхода DM9162 из POR */
+    coba_eth_bsp_delay_ms(250);
 
-    /* Автопоиск адреса PHY (0..31) */
-    for (uint8_t addr = 0; addr < 32; addr++) {
-        uint16_t id1 = 0;
-        if (emac_phy_register_read(addr, PHY_REG_ID1, &id1) == SUCCESS) {
-            if (id1 != 0x0000 && id1 != 0xFFFF) {
-                s_detected_phy_addr = addr;
-                found = true;
-                break;
+    s_detected_phy_addr = (COBA_PHY_TARGET_BOARD == COBA_PHY_TARGET_AT_START_DM9162) ? 0x01U : 0x00U;
+
+    /* Автоопределение адреса PHY при необходимости */
+    uint16_t id1 = 0;
+    if (emac_phy_register_read(s_detected_phy_addr, PHY_REG_ID1, &id1) == ERROR || id1 == 0x0000 || id1 == 0xFFFF) {
+        for (uint8_t addr = 0; addr < 32; addr++) {
+            if (emac_phy_register_read(addr, PHY_REG_ID1, &id1) == SUCCESS) {
+                if (id1 != 0x0000 && id1 != 0xFFFF) {
+                    s_detected_phy_addr = addr;
+                    break;
+                }
             }
         }
     }
 
-    if (!found) {
-        s_detected_phy_addr = (COBA_PHY_TARGET_BOARD == COBA_PHY_TARGET_AT_START_DM9162) ? 0x01U : 0x00U;
-    }
-
-    /* Программный сброс PHY через регистр BMCR */
+    /* Программный сброс PHY через регистр BMCR (бит 15) */
     emac_phy_register_write(s_detected_phy_addr, PHY_REG_BMCR, PHY_BMCR_RESET);
-    coba_eth_bsp_delay_ms(10);
 
-    uint32_t timeout = 50;
-    while (timeout--) {
-        uint16_t bmcr = 0;
-        emac_phy_register_read(s_detected_phy_addr, PHY_REG_BMCR, &bmcr);
-        if (!(bmcr & PHY_BMCR_RESET)) {
+    /* Ожидание сброса флага RESET аппаратной логикой PHY */
+    timeout = 500;
+    do {
+        coba_eth_bsp_delay_ms(2);
+        if (emac_phy_register_read(s_detected_phy_addr, PHY_REG_BMCR, &data) == ERROR) {
             break;
         }
-        coba_eth_bsp_delay_ms(5);
-    }
+    } while ((data & PHY_BMCR_RESET) && (--timeout > 0));
 
     /*
-     * Запуск автосогласования скорости и дуплекса.
-     * Записываются только флаги включения и перезапуска автосогласования (0x1200),
-     * как в эталонном драйвере at32_emac.c.
+     * Обязательная технологическая пауза 250 мс для нормализации аналогового тракта
+     * и внутреннего умножителя PLL чипа DM9162 (в точности как в эталонном драйвере at32_emac.c)
      */
-    emac_phy_register_write(s_detected_phy_addr, PHY_REG_BMCR,
-                            PHY_BMCR_AUTO_NEG_EN | PHY_BMCR_RESTART_AUTO_NEG);
-    coba_eth_bsp_delay_ms(10);
+    coba_eth_bsp_delay_ms(250);
 
-    return found;
+    /*
+     * После сброса регистр BMCR чипа DM9162 автоматически переходит в состояние 0x3100
+     * (Auto-Negotiation Enabled, 100 Mbps, Full Duplex).
+     */
+
+    return true;
 }
 
 bool coba_eth_bsp_phy_is_linked(void) {
