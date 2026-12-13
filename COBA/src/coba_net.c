@@ -214,25 +214,32 @@ static void coba_net_handle_icmp(const uint8_t *frame, uint16_t frame_len) {
 }
 
 void coba_net_init(void) {
-    /* 1. Тактирование блока EMAC и контроллера DMA */
+    /*
+     * 1. Настройка GPIO RMII, включение режима SCFG RMII, вывод 25 МГц (PA8),
+     *    снятие Power Down (PG15) и аппаратный сброс PHY (PE15).
+     *    Выполняется СТРОГО ДО включения тактирования контроллера EMAC.
+     */
+    coba_eth_bsp_gpio_init();
+
+    /* 2. Тактирование блока EMAC и контроллера DMA */
     crm_periph_clock_enable(CRM_EMAC_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_EMACTX_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_EMACRX_PERIPH_CLOCK, TRUE);
 
-    /* 2. Настройка GPIO RMII и генерация 25 МГц (PA8 CLKOUT) */
-    coba_eth_bsp_gpio_init();
-
-    /* 3. Программный сброс контроллера EMAC и обязательное ожидание завершения сброса */
+    /* 3. Программный сброс AHB-шины контроллера EMAC */
     emac_reset();
-    while (emac_reset_status_get() == SET);
 
-    /* 4. Настройка делителя частоты тактирования SMI (MDC Clock) строго после сброса */
+    /* 4. Программный сброс EMAC DMA (по эталону at32_emac.c) */
+    emac_dma_software_reset_set();
+    while (emac_dma_software_reset_get() == SET);
+
+    /* 5. Настройка делителя частоты тактирования SMI (MDC Clock) */
     emac_clock_range_set();
 
-    /* 5. Инициализация и запуск чипа PHY */
+    /* 6. Программный сброс чипа PHY */
     coba_eth_bsp_phy_init();
 
-    /* 6. Конфигурация параметров MAC и DMA контроллера */
+    /* 7. Конфигурация параметров MAC и DMA контроллера */
     emac_control_config_type emac_control_struct;
     emac_dma_config_type emac_dma_struct;
 
@@ -256,11 +263,21 @@ void coba_net_init(void) {
 
     emac_local_address_set((uint8_t *)s_local_mac);
 
-    /* 7. Инициализация кольцевых дескрипторов DMA */
+    /* 8. Инициализация кольцевых дескрипторов DMA */
     coba_net_dma_init();
 
     /* Первоначальная проверка наличия линка */
     s_net_link_up = coba_eth_bsp_phy_is_linked();
+
+    /* Если линк уже поднят, согласуем скорость и дуплекс */
+    if (s_net_link_up) {
+        bool is_fd = true;
+        bool is_100 = true;
+        if (coba_eth_bsp_phy_get_speed_duplex(&is_fd, &is_100)) {
+            emac_duplex_mode_set(is_fd ? EMAC_FULL_DUPLEX : EMAC_HALF_DUPLEX);
+            emac_fast_speed_set(is_100 ? EMAC_SPEED_100MBPS : EMAC_SPEED_10MBPS);
+        }
+    }
 
     /* Включение EMAC передачи и приема на уровне MAC */
     emac_trasmitter_enable(TRUE);
@@ -361,7 +378,18 @@ void coba_net_poll(void) {
     /* Неблокирующее периодическое обновление статуса линка */
     if (s_need_link_check) {
         s_need_link_check = false;
-        s_net_link_up = coba_eth_bsp_phy_is_linked();
+        bool new_link = coba_eth_bsp_phy_is_linked();
+        if (new_link != s_net_link_up) {
+            s_net_link_up = new_link;
+            if (s_net_link_up) {
+                bool is_fd = true;
+                bool is_100 = true;
+                if (coba_eth_bsp_phy_get_speed_duplex(&is_fd, &is_100)) {
+                    emac_duplex_mode_set(is_fd ? EMAC_FULL_DUPLEX : EMAC_HALF_DUPLEX);
+                    emac_fast_speed_set(is_100 ? EMAC_SPEED_100MBPS : EMAC_SPEED_10MBPS);
+                }
+            }
+        }
     }
 
     while (!(s_dma_rx_desc_tab[s_rx_desc_index].status & EMAC_DMARXDESC_OWN)) {
