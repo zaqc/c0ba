@@ -10,6 +10,7 @@ static __attribute__((aligned(4))) uint8_t s_eth_rx_buff[COBA_NET_RX_DESC_CNT][C
 static uint32_t s_tx_desc_index = 0;
 static uint32_t s_rx_desc_index = 0;
 static volatile bool s_net_link_up = false;
+static volatile bool s_need_link_check = false;
 
 /* Сетевые адреса */
 static const uint8_t s_local_mac[6]   = COBA_NET_MAC_ADDR;
@@ -213,32 +214,24 @@ static void coba_net_handle_icmp(const uint8_t *frame, uint16_t frame_len) {
 }
 
 void coba_net_init(void) {
-    /* 1. Включение тактирования системного конфигуратора и выбор интерфейса RMII */
-    crm_periph_clock_enable(CRM_SCFG_PERIPH_CLOCK, TRUE);
-    scfg_emac_interface_set(SCFG_EMAC_SELECT_RMII);
-
-    /* 2. Тактирование блока EMAC и контроллера DMA */
+    /* 1. Тактирование блока EMAC и контроллера DMA */
     crm_periph_clock_enable(CRM_EMAC_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_EMACTX_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_EMACRX_PERIPH_CLOCK, TRUE);
 
-    /* 3. Настройка выводов RMII и аппаратный сброс PHY чипа */
+    /* 2. Настройка выводов RMII */
     coba_eth_bsp_gpio_init();
 
-    /* 4. Сброс контроллера EMAC */
+    /* 3. Сброс контроллера EMAC */
     emac_reset();
 
-    /*
-     * 5. Настройка делителя частоты тактирования SMI (MDC Clock Range).
-     * В AT32 BSP функция emac_clock_range_set() автоматически определяет диапазон
-     * системной частоты HCLK (до 288 МГц) и конфигурирует делитель MDC для шины MDIO.
-     */
+    /* 4. Настройка делителя частоты тактирования SMI */
     emac_clock_range_set();
 
-    /* 6. Инициализация и программный сброс чипа PHY (DM9162 или LAN8720) */
+    /* 5. Инициализация и программный сброс чипа PHY (DM9162 или LAN8720) */
     coba_eth_bsp_phy_init();
 
-    /* 7. Конфигурация параметров MAC и DMA контроллера */
+    /* 6. Конфигурация параметров MAC и DMA контроллера */
     emac_control_config_type emac_control_struct;
     emac_dma_config_type emac_dma_struct;
 
@@ -262,24 +255,21 @@ void coba_net_init(void) {
 
     emac_local_address_set((uint8_t *)s_local_mac);
 
-    /* 8. Инициализация кольцевых дескрипторов DMA */
+    /* 7. Инициализация кольцевых дескрипторов DMA */
     coba_net_dma_init();
 
-    /* Проверка наличия линка */
+    /* Проверка наличия линка при старте */
     s_net_link_up = coba_eth_bsp_phy_is_linked();
 
     /* Разрешение прерываний EMAC */
     nvic_irq_enable(EMAC_IRQn, 6, 0);
 
-    /* Включение EMAC DMA передачи и приема */
+    /* Включение EMAC передачи и приема на уровне MAC */
     emac_trasmitter_enable(TRUE);
     emac_receiver_enable(TRUE);
 
-    /* Очистка буфера FIFO передачи (FTF) через регистр OPM */
-    EMAC_DMA->opm |= (1U << 20);
-    while (EMAC_DMA->opm & (1U << 20));
-
-    EMAC_DMA->opm |= (1U << 13) | (1U << 1); /* ST: Start Transmission, SR: Start Reception */
+    /* Запуск передачи и приема DMA (ST: бит 13, SR: бит 1) в OPM */
+    EMAC_DMA->opm |= (1U << 13) | (1U << 1);
 }
 
 void coba_net_set_udp_callback(coba_net_udp_rx_callback_t callback) {
@@ -370,6 +360,12 @@ void coba_net_send_udp(const uint8_t *payload, uint16_t payload_len) {
 }
 
 void coba_net_poll(void) {
+    /* Неблокирующее периодическое обновление статуса линка */
+    if (s_need_link_check) {
+        s_need_link_check = false;
+        s_net_link_up = coba_eth_bsp_phy_is_linked();
+    }
+
     while (!(s_dma_rx_desc_tab[s_rx_desc_index].status & EMAC_DMARXDESC_OWN)) {
         emac_dma_desc_type *rx_desc = &s_dma_rx_desc_tab[s_rx_desc_index];
         uint32_t status = rx_desc->status;
@@ -433,7 +429,7 @@ void coba_net_systick_hook(void) {
     static uint32_t counter = 0;
     if (++counter >= 500) {
         counter = 0;
-        s_net_link_up = coba_eth_bsp_phy_is_linked();
+        s_need_link_check = true;
     }
 }
 
