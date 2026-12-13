@@ -50,6 +50,7 @@ void coba_eth_bsp_gpio_init(void) {
      * PD9  -> RMII_RXD0   (MUX 11)
      * PD10 -> RMII_RXD1   (MUX 11)
      * ------------------------------------------------------------------------ */
+    gpio_init_struct.gpio_pins = GPIO_PINS_8 | GPIO_PINS_8 | GPIO_PINS_10;
     gpio_init_struct.gpio_pins = GPIO_PINS_8 | GPIO_PINS_9 | GPIO_PINS_10;
     gpio_init(GPIOD, &gpio_init_struct);
     gpio_pin_mux_config(GPIOD, GPIO_PINS_SOURCE8,  GPIO_MUX_11);
@@ -88,11 +89,13 @@ bool coba_eth_bsp_phy_init(void) {
     /* Автопоиск PHY адреса (0 или 1) */
     bool found = false;
     for (uint8_t addr = 0; addr <= 1; addr++) {
-        uint16_t id1 = emac_phy_register_read(addr, PHY_REG_ID1);
-        if (id1 != 0x0000 && id1 != 0xFFFF) {
-            s_detected_phy_addr = addr;
-            found = true;
-            break;
+        uint16_t id1 = 0;
+        if (emac_phy_register_read(addr, PHY_REG_ID1, &id1) == SUCCESS) {
+            if (id1 != 0x0000 && id1 != 0xFFFF) {
+                s_detected_phy_addr = addr;
+                found = true;
+                break;
+            }
         }
     }
 
@@ -107,7 +110,8 @@ bool coba_eth_bsp_phy_init(void) {
 
     uint32_t timeout = 50;
     while (timeout--) {
-        uint16_t bmcr = emac_phy_register_read(s_detected_phy_addr, PHY_REG_BMCR);
+        uint16_t bmcr = 0;
+        emac_phy_register_read(s_detected_phy_addr, PHY_REG_BMCR, &bmcr);
         if (!(bmcr & PHY_BMCR_RESET)) {
             break;
         }
@@ -122,7 +126,8 @@ bool coba_eth_bsp_phy_init(void) {
 }
 
 bool coba_eth_bsp_phy_is_linked(void) {
-    uint16_t bmsr = emac_phy_register_read(s_detected_phy_addr, PHY_REG_BMSR);
+    uint16_t bmsr = 0;
+    emac_phy_register_read(s_detected_phy_addr, PHY_REG_BMSR, &bmsr);
     return (bmsr & PHY_BMSR_LINK_STATUS) ? true : false;
 }
 
