@@ -14,12 +14,19 @@ extern "C" {
 /* Количество периодов в излучаемой пачке */
 #define COBA_BURST_PULSE_COUNT          6U
 
-/* Частота дискретизации одного канала АЦП (Гц) */
-#define COBA_ADC_SAMPLE_RATE_HZ         1000000U
-/* Длительность окна оцифровки (микросекунды) - 5 мс */
-#define COBA_ACQ_WINDOW_US              5000U
+/*
+ * Аппаратная частота дискретизации одного канала АЦП (Гц):
+ * ADC Clock = 25.000 МГц (HCLK 250 МГц / 10).
+ * Преобразование 1 канала = 2.5 (sampling) + 12.5 (conv) = 15 тактов (600 нс).
+ * Пара каналов регулярной группы = 30 тактов = 1.200 мкс.
+ * Fs = 25 000 000 / 30 = 833 333 Гц (период 1.200 мкс).
+ */
+#define COBA_ADC_SAMPLE_RATE_HZ         833333U
+
+/* Длительность окна оцифровки: 5000 отсчетов * 1.2 мкс = 6000 мкс (6.0 мс) */
+#define COBA_ACQ_WINDOW_US              6000U
 /* Количество отсчетов на один канал за окно оцифровки */
-#define COBA_SAMPLES_PER_CHANNEL        (COBA_ADC_SAMPLE_RATE_HZ * COBA_ACQ_WINDOW_US / 1000000U)
+#define COBA_SAMPLES_PER_CHANNEL        5000U
 
 /* Общее число приемников и излучателей */
 #define COBA_RX_CHANNELS_NUM            4U
@@ -31,7 +38,6 @@ extern "C" {
 #define COBA_HARDWARE_DELAY_US          24.5f
 
 /* Геометрические параметры базовой калиброванной рамки на рельсе (в миллиметрах) */
-/* R0: (0, 0), R1: (W, 0), R2: (W, H), R3: (0, H) */
 #define COBA_RECEIVER_FRAME_WIDTH_MM    120.0f
 #define COBA_RECEIVER_FRAME_HEIGHT_MM   200.0f
 
@@ -61,7 +67,7 @@ static inline float coba_calc_sound_speed(float temp_celsius) {
     if (temp_celsius < -50.0f) {
         temp_celsius = -50.0f;
     }
-    return COBA_SPEED_OF_SOUND_0C * 0.606f * (float)(temp_celsius + 273.15f) / 16.527f; // v ~ 331.3 * sqrt(1 + T/273.15)
+    return COBA_SPEED_OF_SOUND_0C * 0.606f * (float)(temp_celsius + 273.15f) / 16.527f;
 }
 
 #ifdef __cplusplus

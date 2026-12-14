@@ -22,7 +22,7 @@ extern "C" {
 #define COBA_NET_MAC_ADDR           {0x02, 0x00, 0xC0, 0xBA, 0x00, 0x01}
 
 #define COBA_NET_BUF_SIZE           1536U
-#define COBA_NET_TX_DESC_CNT        16U
+#define COBA_NET_TX_DESC_CNT        32U
 #define COBA_NET_RX_DESC_CNT        8U
 
 /**
@@ -58,7 +58,7 @@ void coba_net_poll(void);
 void coba_net_send_raw(const uint8_t *data, uint16_t len);
 
 /**
- * @brief Отправка UDP датаграммы с гарантированным ожиданием и перезарядкой DMA
+ * @brief Отправка UDP датаграммы любого размера с автоматической цепочечной фрагментацией IPv4 (RFC 791)
  * @param payload Указатель на полезную нагрузку
  * @param payload_len Размер полезной нагрузки (байт)
  * @return true если пакет успешно передан контроллеру DMA

@@ -2,6 +2,7 @@
 #define COBA_COMM_H
 
 #include "at32f435_437.h"
+#include "coba_config.h"
 #include "coba_solver.h"
 #include "coba_filter.h"
 #include "coba_net.h"
@@ -11,7 +12,7 @@
 extern "C" {
 #endif
 
-#define COBA_COMM_HEADER_BYTE       0xAA55U  /* Заголовок телеметрии */
+#define COBA_COMM_HEADER_BYTE       0xAA55U  /* Заголовок пакета телеметрии */
 #define COBA_RAW_HEADER_BYTE        0xAA56U  /* Заголовок сырых данных оцифровки */
 #define COBA_CMD_HEADER_BYTE        0x55AAU  /* Заголовок пакетов команд управления */
 
@@ -76,18 +77,17 @@ typedef struct {
 } stream_cmd_packet_t;
 
 /**
- * @brief Полный пакет сырых данных оцифровки ультразвукового канала (10 010 байт UDP payload)
- * Передается как единый большой UDP-пакет, автоматически фрагментируемый IP-стеком
+ * @brief Полный кадр оцифровки ультразвукового канала (5000 отсчетов = 10 000 байт данных + 10 байт заголовок/CRC = 10 010 байт)
  */
 typedef struct {
     uint16_t header;                               /* 0xAA56 */
     uint16_t frame_id;                            /* Номер фрейма измерения */
     uint8_t  emitter;                             /* 0 = T1, 1 = T2 */
     uint8_t  channel;                             /* 0 = R0, 1 = R1, 2 = R2, 3 = R3 */
-    uint16_t samples_count;                       /* 5000 отсчетов */
-    int16_t  samples[COBA_SAMPLES_PER_CHANNEL];   /* 5000 отсчетов * 2 = 10 000 байт */
+    uint16_t total_samples;                       /* 5000 */
+    int16_t  samples[COBA_SAMPLES_PER_CHANNEL];   /* 5000 отсчетов (10 000 байт) */
     uint16_t crc16;                               /* Контрольная сумма CRC-16 */
-} coba_raw_frame_packet_t;
+} coba_raw_stream_packet_t;
 #pragma pack(pop)
 
 /**
@@ -116,7 +116,7 @@ bool coba_comm_is_raw_stream_enabled(void);
 bool coba_comm_get_active_stream_channel(coba_emitter_id_t *out_emitter, uint8_t *out_channel);
 
 /**
- * @brief Отправка полной оцифровки выбранного канала (10 010 байт) фрагментированной UDP-датаграммой
+ * @brief Отправка 5000 отсчетов выбранного канала с фрагментацией IPv4 (MF/Offset)
  */
 void coba_comm_send_raw_channel(coba_emitter_id_t emitter,
                                 uint8_t channel,

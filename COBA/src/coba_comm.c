@@ -12,8 +12,8 @@
 #define COMM_TX_PIN_SOURCE          GPIO_PINS_SOURCE9
 #define COMM_TX_MUX                 GPIO_MUX_7
 
-static coba_telemetry_packet_t s_tx_packet;
-static coba_raw_frame_packet_t s_raw_frame_pkt;
+static coba_telemetry_packet_t  s_tx_packet;
+static coba_raw_stream_packet_t s_raw_stream_pkt;
 
 static coba_system_config_t   *s_p_active_cfg = NULL;
 static coba_kalman_t          *s_p_active_kalman = NULL;
@@ -120,7 +120,7 @@ static void coba_comm_udp_rx_handler(const uint8_t *payload,
         if (calc_crc == stream_cmd->crc16) {
             s_raw_stream_enabled = (stream_cmd->stream_enable != 0);
             s_stream_channel_sel = stream_cmd->channel_select;
-            s_stream_decimation  = 1; /* Всегда полная оцифровка 5000 точек */
+            s_stream_decimation  = 1;
 
             stream_cmd_packet_t resp;
             resp.header         = COBA_CMD_HEADER_BYTE;
@@ -250,7 +250,7 @@ void coba_comm_send_telemetry(const coba_pose_solution_t *pose, uint32_t timesta
     s_tx_packet.crc16 = coba_comm_calc_crc16((const uint8_t *)&s_tx_packet,
                                             sizeof(coba_telemetry_packet_t) - sizeof(uint16_t));
 
-    /* Отправка UDP */
+    /* Отправка UDP телеметрии (26 байт) */
     coba_net_send_udp((const uint8_t *)&s_tx_packet, sizeof(coba_telemetry_packet_t));
 
     /* Резервная передача по USART1 */
@@ -300,21 +300,21 @@ void coba_comm_send_raw_channel(coba_emitter_id_t emitter,
         return;
     }
 
-    s_raw_frame_pkt.header        = COBA_RAW_HEADER_BYTE;
-    s_raw_frame_pkt.frame_id      = frame_id;
-    s_raw_frame_pkt.emitter       = (uint8_t)emitter;
-    s_raw_frame_pkt.channel       = channel;
-    s_raw_frame_pkt.samples_count = COBA_SAMPLES_PER_CHANNEL;
+    s_raw_stream_pkt.header        = COBA_RAW_HEADER_BYTE;
+    s_raw_stream_pkt.frame_id      = frame_id;
+    s_raw_stream_pkt.emitter       = (uint8_t)emitter;
+    s_raw_stream_pkt.channel       = channel;
+    s_raw_stream_pkt.total_samples = COBA_SAMPLES_PER_CHANNEL;
 
-    /* Копирование всех 5000 отсчетов выбранного канала */
-    memcpy(s_raw_frame_pkt.samples, samples, COBA_SAMPLES_PER_CHANNEL * sizeof(int16_t));
+    /* Копирование всех 5000 отсчетов (10 000 байт) */
+    memcpy(s_raw_stream_pkt.samples, samples, COBA_SAMPLES_PER_CHANNEL * sizeof(int16_t));
 
-    /* Расчет CRC-16 для всей структуры без последних 2 байт */
-    s_raw_frame_pkt.crc16 = coba_comm_calc_crc16((const uint8_t *)&s_raw_frame_pkt,
-                                                 sizeof(coba_raw_frame_packet_t) - sizeof(uint16_t));
+    /* Расчет CRC-16 для полного пакета (10 010 - 2 = 10 008 байт) */
+    s_raw_stream_pkt.crc16 = coba_comm_calc_crc16((const uint8_t *)&s_raw_stream_pkt,
+                                                  sizeof(coba_raw_stream_packet_t) - sizeof(uint16_t));
 
-    /* Отправка большой UDP-датаграммы (10 010 байт) с автоматической фрагментацией IPv4 */
-    coba_net_send_udp((const uint8_t *)&s_raw_frame_pkt, sizeof(coba_raw_frame_packet_t));
+    /* Отправка полного пакета (10 010 байт): coba_net_send_udp нарежет его на цепочку из 7 IP-фреймов */
+    coba_net_send_udp((const uint8_t *)&s_raw_stream_pkt, sizeof(coba_raw_stream_packet_t));
     coba_net_flush_tx();
 }
 

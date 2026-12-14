@@ -19,7 +19,7 @@ extern "C" {
 #define COBA_PHY_TARGET_BOARD             COBA_PHY_TARGET_AT_START_DM9162
 #endif
 
-/* Физический адрес чипа PHY на шине MDIO (на плате AT-START-F437 строго 0x03) */
+/* Физический адрес чипа PHY на шине MDIO (на плате AT-START-F437 равен 0x03) */
 #if (COBA_PHY_TARGET_BOARD == COBA_PHY_TARGET_AT_START_DM9162)
 #define COBA_PHY_ADDRESS                  0x03U
 #else

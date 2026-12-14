@@ -12,8 +12,8 @@ extern "C" {
 /*
  * Структура буферов оцифровки:
  * Для каждого из двух излучений (T1 и T2) оцифровываются 4 канала.
- * ADC1 оцифровывает PA0 (R0) и PC0 (R1) черезпеременно: [R0, R1, R0, R1, ...]
- * ADC2 оцифровывает PC2 (R2) и PC3 (R3) черезпеременно: [R2, R3, R2, R3, ...]
+ * ADC1 оцифровывает PA0 (R0) и PC0 (R1) чередуя: [R0, R1, R0, R1, ...]
+ * ADC2 оцифровывает PC2 (R2) и PC3 (R3) чередуя: [R2, R3, R2, R3, ...]
  */
 #define COBA_ADC_DMA_BUFFER_SIZE  (COBA_SAMPLES_PER_CHANNEL * 2U)
 
@@ -49,6 +49,16 @@ void coba_receiver_start_conversion(void);
  * @brief Проверка готовности кадра оцифровки
  */
 bool coba_receiver_is_completed(coba_emitter_id_t emitter_stage);
+
+/**
+ * @brief Проверка наличия полностью готовых данных от АЦП для заданной фазы
+ */
+bool coba_receiver_has_data(coba_emitter_id_t emitter_stage);
+
+/**
+ * @brief Принудительная остановка и сброс DMA/АЦП при таймауте
+ */
+void coba_receiver_abort(coba_emitter_id_t emitter_stage);
 
 /**
  * @brief Получение указателя на деинтерливированный массив отсчетов конкретного приемника

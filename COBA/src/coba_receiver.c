@@ -38,31 +38,31 @@ void coba_receiver_init(void) {
     gpio_init(GPIOC, &gpio_init_struct);
 
     /* ------------------------------------------------------------------------
-     * Конфигурация ADC1: каналы 0 (PA0) и 10 (PC0)
+     * Конфигурация ADC1: каналы 0 (PA0) и 10 (PC0), выборка 2.5 цикла (всего 15 тактов)
      * ------------------------------------------------------------------------ */
     adc_base_default_para_init(&adc_base_struct);
     adc_base_struct.sequence_mode           = TRUE;
-    adc_base_struct.repeat_mode             = TRUE;
+    adc_base_struct.repeat_mode             = FALSE; /* Включается программно в момент армирования */
     adc_base_struct.data_align              = ADC_RIGHT_ALIGNMENT;
     adc_base_struct.ordinary_channel_length = 2;
     adc_base_config(ADC1, &adc_base_struct);
 
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_0, 1, ADC_SAMPLETIME_6_5);
-    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_10, 2, ADC_SAMPLETIME_6_5);
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_0, 1, ADC_SAMPLETIME_2_5);
+    adc_ordinary_channel_set(ADC1, ADC_CHANNEL_10, 2, ADC_SAMPLETIME_2_5);
     adc_ordinary_conversion_trigger_set(ADC1, ADC_ORDINARY_TRIG_TMR1CH1, ADC_ORDINARY_TRIG_EDGE_NONE);
 
     /* ------------------------------------------------------------------------
-     * Конфигурация ADC2: каналы 12 (PC2) и 13 (PC3)
+     * Конфигурация ADC2: каналы 12 (PC2) и 13 (PC3), выборка 2.5 цикла
      * ------------------------------------------------------------------------ */
     adc_base_default_para_init(&adc_base_struct);
     adc_base_struct.sequence_mode           = TRUE;
-    adc_base_struct.repeat_mode             = TRUE;
+    adc_base_struct.repeat_mode             = FALSE;
     adc_base_struct.data_align              = ADC_RIGHT_ALIGNMENT;
     adc_base_struct.ordinary_channel_length = 2;
     adc_base_config(ADC2, &adc_base_struct);
 
-    adc_ordinary_channel_set(ADC2, ADC_CHANNEL_12, 1, ADC_SAMPLETIME_6_5);
-    adc_ordinary_channel_set(ADC2, ADC_CHANNEL_13, 2, ADC_SAMPLETIME_6_5);
+    adc_ordinary_channel_set(ADC2, ADC_CHANNEL_12, 1, ADC_SAMPLETIME_2_5);
+    adc_ordinary_channel_set(ADC2, ADC_CHANNEL_13, 2, ADC_SAMPLETIME_2_5);
     adc_ordinary_conversion_trigger_set(ADC2, ADC_ORDINARY_TRIG_TMR1CH1, ADC_ORDINARY_TRIG_EDGE_NONE);
 
     /* Разрешение DMA запросов от АЦП */
@@ -127,7 +127,9 @@ void coba_receiver_arm(coba_emitter_id_t emitter_stage) {
         s_acq_context.t2_ready = false;
     }
 
-    /* 1. Остановка преобразований АЦП программным триггером */
+    /* 1. Остановка преобразований и сброс циклического режима для синхронизации секвенсора на Rank 1 */
+    ADC1->ctrl2_bit.rpen = FALSE;
+    ADC2->ctrl2_bit.rpen = FALSE;
     adc_ordinary_software_trigger_enable(ADC1, FALSE);
     adc_ordinary_software_trigger_enable(ADC2, FALSE);
 
@@ -135,7 +137,7 @@ void coba_receiver_arm(coba_emitter_id_t emitter_stage) {
     dma_channel_enable(DMA1_CHANNEL1, FALSE);
     dma_channel_enable(DMA1_CHANNEL2, FALSE);
 
-    /* 3. Очистка флагов DMA */
+    /* 3. Очистка всех флагов DMA */
     dma_flag_clear(DMA1_FDT1_FLAG);
     dma_flag_clear(DMA1_HDT1_FLAG);
     dma_flag_clear(DMA1_DTERR1_FLAG);
@@ -143,13 +145,13 @@ void coba_receiver_arm(coba_emitter_id_t emitter_stage) {
     dma_flag_clear(DMA1_HDT2_FLAG);
     dma_flag_clear(DMA1_DTERR2_FLAG);
 
-    /* 4. Очистка аппаратных флагов окончания конверсии (OCCE) и переполнения (OCCO) */
+    /* 4. Очистка аппаратных флагов АЦП */
     adc_flag_clear(ADC1, ADC_OCCE_FLAG);
     adc_flag_clear(ADC1, ADC_OCCO_FLAG);
     adc_flag_clear(ADC2, ADC_OCCE_FLAG);
     adc_flag_clear(ADC2, ADC_OCCO_FLAG);
 
-    /* 5. Установка адреса целевого буфера и счетчика передачи (10 000 полуслов) */
+    /* 5. Установка адреса целевого буфера и счетчика передачи (строго 10 000 полуслов) */
     DMA1_CHANNEL1->maddr = addr_adc1;
     DMA1_CHANNEL1->dtcnt = COBA_ADC_DMA_BUFFER_SIZE;
     DMA1_CHANNEL2->maddr = addr_adc2;
@@ -158,23 +160,32 @@ void coba_receiver_arm(coba_emitter_id_t emitter_stage) {
     /* 6. Включение каналов DMA */
     dma_channel_enable(DMA1_CHANNEL1, TRUE);
     dma_channel_enable(DMA1_CHANNEL2, TRUE);
+
+    /* 7. Включение непрерывного циклического режима АЦП на время сбора пачки */
+    ADC1->ctrl2_bit.rpen = TRUE;
+    ADC2->ctrl2_bit.rpen = TRUE;
 }
 
 void coba_receiver_start_conversion(void) {
-    /* Синхронный старт преобразования обоих АЦП программным триггером */
+    /* Синхронный старт преобразования обоих АЦП с Rank 1 (PA0 и PC2) */
     adc_ordinary_software_trigger_enable(ADC1, TRUE);
     adc_ordinary_software_trigger_enable(ADC2, TRUE);
 }
 
 bool coba_receiver_is_completed(coba_emitter_id_t emitter_stage) {
+    /* Данные полностью готовы ТОЛЬКО при завершении всех 10 000 отсчетов на обоих каналах DMA */
     if (dma_flag_get(DMA1_FDT1_FLAG) && dma_flag_get(DMA1_FDT2_FLAG)) {
-        /* Оцифровка окна 5 мс завершена: останавливаем триггер АЦП */
+        /* 1. Отключаем непрерывный режим АЦП для сброса секвенсора */
+        ADC1->ctrl2_bit.rpen = FALSE;
+        ADC2->ctrl2_bit.rpen = FALSE;
         adc_ordinary_software_trigger_enable(ADC1, FALSE);
         adc_ordinary_software_trigger_enable(ADC2, FALSE);
 
+        /* 2. Отключаем DMA */
         dma_channel_enable(DMA1_CHANNEL1, FALSE);
         dma_channel_enable(DMA1_CHANNEL2, FALSE);
 
+        /* 3. Очищаем флаги */
         dma_flag_clear(DMA1_FDT1_FLAG);
         dma_flag_clear(DMA1_FDT2_FLAG);
 
@@ -182,6 +193,9 @@ bool coba_receiver_is_completed(coba_emitter_id_t emitter_stage) {
         adc_flag_clear(ADC1, ADC_OCCO_FLAG);
         adc_flag_clear(ADC2, ADC_OCCE_FLAG);
         adc_flag_clear(ADC2, ADC_OCCO_FLAG);
+
+        /* Барьер памяти для гарантии видимости данных ядром Cortex-M4 */
+        __DSB();
 
         if (emitter_stage == COBA_EMITTER_1) {
             s_acq_context.t1_ready = true;
@@ -191,6 +205,29 @@ bool coba_receiver_is_completed(coba_emitter_id_t emitter_stage) {
         return true;
     }
     return false;
+}
+
+bool coba_receiver_has_data(coba_emitter_id_t emitter_stage) {
+    return (emitter_stage == COBA_EMITTER_1) ? s_acq_context.t1_ready : s_acq_context.t2_ready;
+}
+
+void coba_receiver_abort(coba_emitter_id_t emitter_stage) {
+    ADC1->ctrl2_bit.rpen = FALSE;
+    ADC2->ctrl2_bit.rpen = FALSE;
+    adc_ordinary_software_trigger_enable(ADC1, FALSE);
+    adc_ordinary_software_trigger_enable(ADC2, FALSE);
+
+    dma_channel_enable(DMA1_CHANNEL1, FALSE);
+    dma_channel_enable(DMA1_CHANNEL2, FALSE);
+
+    dma_flag_clear(DMA1_FDT1_FLAG);
+    dma_flag_clear(DMA1_FDT2_FLAG);
+
+    if (emitter_stage == COBA_EMITTER_1) {
+        s_acq_context.t1_ready = false;
+    } else {
+        s_acq_context.t2_ready = false;
+    }
 }
 
 void coba_receiver_extract_channel(coba_emitter_id_t emitter_stage,
